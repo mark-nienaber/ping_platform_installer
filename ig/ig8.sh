@@ -1,0 +1,696 @@
+#!/bin/bash
+set -euo pipefail
+
+################################################################################
+# Script Name: ig8-improved.sh
+# Description: Enhanced PingGateway installation with proper process tracking,
+#              route validation, and comprehensive health checks
+################################################################################
+
+# Load environment variables
+source ./platformconfig.env
+
+# -----------------------------------------------------------------------------
+# Enhanced logging functions
+# -----------------------------------------------------------------------------
+function info()    { echo -e "[$(date '+%H:%M:%S')] \033[1;34m[INFO]\033[0m  $*"; }
+function success() { echo -e "[$(date '+%H:%M:%S')] \033[1;32m[✔]\033[0m     $*"; }
+function warning() { echo -e "[$(date '+%H:%M:%S')] \033[1;33m[⚠]\033[0m     $*"; }
+function error()   { echo -e "[$(date '+%H:%M:%S')] \033[1;31m[✖]\033[0m     $*"; }
+
+# Process tracking
+IG_PID_FILE="/tmp/platform8-ig.pid"
+INSTALLATION_STATE=""
+
+# -----------------------------------------------------------------------------
+# Cleanup on failure
+# -----------------------------------------------------------------------------
+function cleanup_on_failure() {
+    error "Installation failed at state: ${INSTALLATION_STATE:-UNKNOWN}"
+    
+    case "$INSTALLATION_STATE" in
+        "IG_INSTALLED")
+            warning "Removing incomplete IG installation..."
+            rm -rf "$IG_DIR"
+            ;;
+        "KEYS_CREATED")
+            warning "Removing IG security directory..."
+            rm -rf "$IG_KEY_DIR"
+            ;;
+        "IG_RUNNING")
+            warning "Stopping IG process..."
+            shutdown_ig
+            ;;
+    esac
+    
+    rm -f "$IG_PID_FILE"
+}
+
+trap cleanup_on_failure ERR
+
+# -----------------------------------------------------------------------------
+# Pre-installation validation
+# -----------------------------------------------------------------------------
+function validate_prerequisites() {
+    info "Validating prerequisites..."
+    
+    # Check IG ZIP
+    if [[ ! -f "$IG_ZIP" ]]; then
+        error "IG ZIP file not found: $IG_ZIP"
+        return 1
+    fi
+    
+    # Validate ZIP integrity
+    if ! unzip -t "$IG_ZIP" >/dev/null 2>&1; then
+        error "IG ZIP file is corrupted"
+        return 1
+    fi
+    
+    # Check DS is running (for dskeymgr)
+    if [[ ! -x "$DSKEYMGR" ]]; then
+        error "dskeymgr not found at: $DSKEYMGR"
+        error "Please ensure DS is installed first"
+        return 1
+    fi
+    
+    # Check route files exist
+    local route_dir="${SCRIPT_DIR}/ig/routes"
+    if [[ ! -d "$route_dir" ]]; then
+        warning "Route directory not found: $route_dir"
+        warning "IG will start without pre-configured routes"
+    else
+        local route_count=$(ls -1 "$route_dir"/*.json 2>/dev/null | wc -l || echo 0)
+        info "Found $route_count route files to deploy"
+    fi
+    
+    # Check if IG is already running and stop it
+    local ig_pids=$(pgrep -f "openig|identity-gateway|\.openig" 2>/dev/null || true)
+    if [[ -n "$ig_pids" ]]; then
+        warning "Found running IG processes: $ig_pids - stopping them..."
+        shutdown_ig
+        sleep 2
+    fi
+    
+    # Check ports availability after stopping existing processes
+    local ports=("$IG_HTTP_PORT" "$IG_HTTPS_PORT")
+    local ports_in_use=()
+    
+    for port in "${ports[@]}"; do
+        if netstat -tuln 2>/dev/null | grep -q ":$port "; then
+            ports_in_use+=("$port")
+        fi
+    done
+    
+    if [[ ${#ports_in_use[@]} -gt 0 ]]; then
+        error "The following IG ports are still in use after stopping processes: ${ports_in_use[*]}"
+        return 1
+    fi
+    
+    # Check Java version
+    local java_version=$(java -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1)
+    if [[ "$java_version" -lt 11 ]]; then
+        error "Java 11 or higher required (found: $java_version)"
+        return 1
+    fi
+    
+    # Verify we can create required directories
+    if ! mkdir -p "$BASE_INSTALL_DIR" 2>/dev/null; then
+        error "Cannot create base directory: $BASE_INSTALL_DIR"
+        return 1
+    fi
+    
+    success "All prerequisites validated"
+}
+
+# -----------------------------------------------------------------------------
+# Enhanced IG shutdown with proper cleanup
+# -----------------------------------------------------------------------------
+function shutdown_ig() {
+    info "Stopping PingGateway..."
+    
+    local ig_stopped=false
+    
+    # Method 1: Use PID file if exists
+    if [[ -f "$IG_PID_FILE" ]]; then
+        local pid=$(cat "$IG_PID_FILE" 2>/dev/null)
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+            info "Stopping IG process (PID: $pid)"
+            kill -TERM "$pid" 2>/dev/null || true
+            
+            # Wait for graceful shutdown
+            local count=0
+            while [[ $count -lt 10 ]] && kill -0 "$pid" 2>/dev/null; do
+                sleep 1
+                ((count++))
+            done
+            
+            if ! kill -0 "$pid" 2>/dev/null; then
+                ig_stopped=true
+                rm -f "$IG_PID_FILE"
+            fi
+        fi
+    fi
+    
+    # Method 2: Use stop script (suppress error output since PID file issues are common)
+    if [[ "$ig_stopped" == "false" ]] && [[ -x "${IG_DIR}/bin/stop.sh" ]]; then
+        info "Attempting to use stop.sh script..."
+        if "${IG_DIR}/bin/stop.sh" >/dev/null 2>&1; then
+            info "IG stopped using stop.sh script"
+            ig_stopped=true
+            sleep 3
+        else
+            warning "stop.sh script failed (PID file issue) - will use process termination"
+        fi
+    fi
+    
+    # Method 3: Find and kill by process pattern (look for both openig and java processes running IG)
+    if [[ "$ig_stopped" == "false" ]]; then
+        local ig_pids=$(pgrep -f "openig|identity-gateway|\.openig" 2>/dev/null || true)
+        if [[ -n "$ig_pids" ]]; then
+            info "Found running IG processes: $ig_pids - terminating them..."
+            for pid in $ig_pids; do
+                ( kill -TERM "$pid" 2>/dev/null ) || true
+            done
+            
+            # Wait for graceful termination
+            sleep 5
+            
+            # Force kill if still running
+            ig_pids=$(pgrep -f "openig|identity-gateway|\.openig" 2>/dev/null || true)
+            if [[ -n "$ig_pids" ]]; then
+                warning "Force killing remaining IG processes: $ig_pids"
+                for pid in $ig_pids; do
+                    ( kill -9 "$pid" 2>/dev/null ) || true
+                done
+            fi
+            ig_stopped=true
+        fi
+    fi
+    
+    # Always clean up PID file regardless of shutdown method
+    if [[ -f "$IG_PID_FILE" ]]; then
+        info "Cleaning up IG PID file: $IG_PID_FILE"
+        rm -f "$IG_PID_FILE"
+    fi
+    
+    # Clean up any additional PID files that might exist
+    rm -f /tmp/*ig*.pid /tmp/platform8-ig*.pid 2>/dev/null || true
+    
+    if [[ "$ig_stopped" == "true" ]]; then
+        success "PingGateway stopped successfully"
+    else
+        warning "PingGateway may not have stopped completely, but PID files cleaned"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Clear previous IG installation
+# -----------------------------------------------------------------------------
+function clear_ig() {
+    info "Removing previous IG installation..."
+    
+    # Ensure IG is stopped
+    shutdown_ig
+    
+    # Remove directories
+    local dirs_to_remove=(
+        "$IG_KEY_DIR"
+        "$IG_DIR"
+        "$IG_CFG_DIR"
+    )
+    
+    for dir in "${dirs_to_remove[@]}"; do
+        if [[ -d "$dir" ]]; then
+            rm -rf "$dir"
+            info "Removed: $dir"
+        fi
+    done
+    
+    # Clean up any temp files
+    rm -f /tmp/ig-*.log
+    rm -f "$IG_PID_FILE"
+    
+    success "Previous IG installation cleaned up"
+}
+
+# -----------------------------------------------------------------------------
+# Prepare TLS keys with validation
+# -----------------------------------------------------------------------------
+function prepare_keys() {
+    info "Preparing TLS keys for IG..."
+    
+    INSTALLATION_STATE="KEYS_CREATION"
+    
+    # Create key directory with proper permissions
+    mkdir -p "$IG_KEY_DIR"
+    chmod 700 "$IG_KEY_DIR"
+    
+    # Create PIN file securely
+    info "Creating keystore PIN file..."
+    echo -n "$DEFAULT_PASSWORD" > "$IG_KEYSTORE_PIN_FILE"
+    chmod 600 "$IG_KEYSTORE_PIN_FILE"
+    
+    # Validate PIN file
+    if [[ ! -f "$IG_KEYSTORE_PIN_FILE" ]] || [[ ! -s "$IG_KEYSTORE_PIN_FILE" ]]; then
+        error "Failed to create PIN file"
+        return 1
+    fi
+    
+    # Generate TLS key pair
+    info "Generating TLS key pair..."
+    if ! "$DSKEYMGR" create-tls-key-pair \
+        --deploymentId "$DS_DEPLOYMENT_ID" \
+        --deploymentIdPassword "$DEFAULT_PASSWORD" \
+        --keyStoreFile "$IG_KEYSTORE_FILE" \
+        --keyStorePassword:file "$IG_KEYSTORE_PIN_FILE" \
+        --hostname "$IG_HOSTNAME" \
+        --subjectDn "CN=$IG_HOSTNAME,O=ForgeRock"; then
+        error "Failed to generate TLS key pair"
+        return 1
+    fi
+    
+    success "TLS key pair generated"
+    
+    # Verify keystore
+    info "Verifying keystore contents..."
+    if keytool -list -keystore "$IG_KEYSTORE_FILE" \
+               -storepass:file "$IG_KEYSTORE_PIN_FILE" \
+               -v 2>&1 | grep -q "Alias name:"; then
+        success "Keystore verified"
+        
+        # Display key info
+        keytool -list -keystore "$IG_KEYSTORE_FILE" \
+                -storepass:file "$IG_KEYSTORE_PIN_FILE" | grep -E "Alias|Entry type|Certificate fingerprint"
+    else
+        error "Keystore verification failed"
+        return 1
+    fi
+    
+    # Export CA certificate
+    info "Exporting CA certificate..."
+    if ! "$DSKEYMGR" export-ca-cert \
+        --deploymentId "$DS_DEPLOYMENT_ID" \
+        --deploymentIdPassword "$DEFAULT_PASSWORD" \
+        --outputFile "$IG_CA_CERT_FILE"; then
+        error "Failed to export CA certificate"
+        return 1
+    fi
+    
+    # Verify CA cert
+    if [[ -f "$IG_CA_CERT_FILE" ]]; then
+        success "CA certificate exported"
+        
+        # Display cert info
+        openssl x509 -in "$IG_CA_CERT_FILE" -noout -subject -dates | sed 's/^/  /'
+    else
+        error "CA certificate file not created"
+        return 1
+    fi
+    
+    INSTALLATION_STATE="KEYS_CREATED"
+}
+
+# -----------------------------------------------------------------------------
+# Install IG with validation
+# -----------------------------------------------------------------------------
+function install_ig() {
+    info "Installing PingGateway..."
+    
+    INSTALLATION_STATE="IG_INSTALLATION"
+    
+    # Create base directory
+    mkdir -p "$BASE_INSTALL_DIR"
+    
+    # Extract IG
+    info "Extracting IG package..."
+    if ! unzip -q -o "$IG_ZIP" -d "$BASE_INSTALL_DIR"; then
+        error "Failed to extract IG"
+        return 1
+    fi
+    
+    # Verify extraction
+    if [[ ! -x "${IG_DIR}/bin/start.sh" ]]; then
+        error "IG extraction incomplete - start.sh not found"
+        return 1
+    fi
+    
+    # Make all scripts executable
+    chmod +x "${IG_DIR}/bin/"*.sh
+    
+    # Create configuration directories
+    mkdir -p "$IG_CONFIG" "$IG_ROUTES" "$IG_TMP_DIR"
+    
+    success "IG installed to: $IG_DIR"
+    
+    INSTALLATION_STATE="IG_INSTALLED"
+}
+
+# -----------------------------------------------------------------------------
+# Copy and validate configuration files
+# -----------------------------------------------------------------------------
+function copy_ig_files() {
+    info "Deploying IG configuration files..."
+    
+    local src_dir="${SCRIPT_DIR}/ig"
+    local files_copied=0
+    
+    # Determine which config to use
+    local config_file="config-ui.json"
+    if [[ "$1" == "noui" ]]; then
+        config_file="config-noui.json"
+        info "Using no-UI configuration"
+    else
+        info "Using UI-enabled configuration"
+    fi
+    
+            info "COPYING CONFIG"
+
+    # Copy main config
+    if [[ -f "$src_dir/$config_file" ]]; then
+        if cp "$src_dir/$config_file" "$IG_CONFIG/config.json"; then
+            success "Main config deployed"
+            files_copied=$((files_copied + 1))
+                        info "COPYING CONFI GFINISH"
+
+        else
+            error "Failed to copy main config"
+        fi
+    else
+        error "Config file not found: $src_dir/$config_file"
+    fi
+    
+    info "COPYING CONFIG DONE"
+
+    
+    # Copy admin.json
+    info "Attempting to copy admin.json from $src_dir/admin.json to $IG_CONFIG/"
+    if [[ -f "$src_dir/admin.json" ]]; then
+        info "admin.json file exists, attempting copy..."
+        if cp "$src_dir/admin.json" "$IG_CONFIG/"; then
+            files_copied=$((files_copied + 1))
+            success "Admin config deployed"
+        else
+            error "Failed to copy admin.json"
+        fi
+    else
+        warning "Admin config file not found: $src_dir/admin.json"
+    fi
+    
+    # Copy logback.xml
+    info "Attempting to copy logback.xml..."
+    if [[ -f "$src_dir/logback.xml" ]]; then
+        if cp "$src_dir/logback.xml" "$IG_CONFIG/"; then
+            files_copied=$((files_copied + 1))
+            success "Logging config deployed"
+        else
+            error "Failed to copy logback.xml"
+        fi
+    else
+        warning "logback.xml not found: $src_dir/logback.xml"
+    fi
+    
+    # Copy routes
+    local route_src="$src_dir/routes"
+    info "Attempting to copy routes from $route_src to $IG_ROUTES..."
+    if [[ -d "$route_src" ]]; then
+        info "Deploying route definitions..."
+        
+        local route_count=0
+        local invalid_routes=()
+        
+        shopt -s nullglob
+        for file in "$route_src"/*.json; do
+            local route_name=$(basename "$file")
+            
+            if cp "$file" "$IG_ROUTES/"; then
+                success "Route deployed: $route_name"
+                route_count=$((route_count + 1))
+            else
+                error "Failed to copy route: $route_name"
+            fi
+        done
+        shopt -u nullglob
+        
+        if [[ $route_count -gt 0 ]]; then
+            success "Deployed $route_count routes"
+        fi
+        
+        if [[ ${#invalid_routes[@]} -gt 0 ]]; then
+            error "Found ${#invalid_routes[@]} invalid route files:"
+            for route in "${invalid_routes[@]}"; do
+                echo "  - $route"
+            done
+        fi
+    else
+        warning "No routes directory found"
+    fi
+    
+    if [[ $files_copied -eq 0 ]]; then
+        error "No configuration files were deployed"
+        return 1
+    fi
+    
+    success "Configuration deployment complete"
+}
+
+# -----------------------------------------------------------------------------
+# Start IG with proper tracking
+# -----------------------------------------------------------------------------
+function start_ig() {
+    info "Starting PingGateway..."
+    
+    INSTALLATION_STATE="IG_STARTING"
+    
+    # Clean any stale PID file
+    rm -f "$IG_PID_FILE"
+    
+    # Set IG environment variables
+    export IG_INSTANCE_DIR="$IG_CFG_DIR"
+    
+    # Start IG
+    cd "$IG_DIR"
+    info "Executing start.sh..."
+    nohup ./bin/start.sh > /tmp/ig-startup-$.log 2>&1 &
+    local ig_pid=$!
+    
+    # Save PID
+    echo "$ig_pid" > "$IG_PID_FILE"
+    
+    info "IG starting with PID: $ig_pid"
+    
+    # Monitor startup
+    local max_wait=60
+    local count=0
+    local started=false
+    
+    while [[ $count -lt $max_wait ]]; do
+        # Check if process is still running
+        if ! kill -0 "$ig_pid" 2>/dev/null; then
+            error "IG process died during startup"
+            cat /tmp/ig-startup-$.log
+            rm -f "$IG_PID_FILE"
+            return 1
+        fi
+        
+        # Check HTTP endpoint
+        if curl -s -o /dev/null "http://$IG_HOSTNAME:$IG_HTTP_PORT/openig/ping" 2>/dev/null; then
+            started=true
+            break
+        fi
+        
+        sleep 2
+        ((count+=2))
+        
+        if [[ $((count % 10)) -eq 0 ]]; then
+            info "Waiting for IG to start... ($count/$max_wait seconds)"
+        fi
+    done
+    
+    if [[ "$started" == "true" ]]; then
+        success "PingGateway started successfully"
+        INSTALLATION_STATE="IG_RUNNING"
+    else
+        error "IG failed to start after $max_wait seconds"
+        
+        # Show startup log
+        if [[ -f /tmp/ig-startup-$.log ]]; then
+            error "Startup log:"
+            tail -50 /tmp/ig-startup-$.log
+        fi
+        
+        return 1
+    fi
+    
+    # Clean up startup log
+    rm -f /tmp/ig-startup-$.log
+}
+
+# -----------------------------------------------------------------------------
+# Comprehensive health checks
+# -----------------------------------------------------------------------------
+function verify_ig_health() {
+    info "Performing IG health checks..."
+    
+    local all_good=true
+    
+    # Basic connectivity checks
+    info "Checking IG endpoints..."
+    local endpoints=(
+        "http://$IG_HOSTNAME:$IG_HTTP_PORT/openig/ping|IG HTTP Ping"
+        "https://$IG_HOSTNAME:$IG_HTTPS_PORT/openig/ping|IG HTTPS Ping"
+        "http://$IG_HOSTNAME:$IG_HTTP_PORT/openig/api/info|IG API Info"
+    )
+    
+    for endpoint in "${endpoints[@]}"; do
+        IFS='|' read -r url name <<< "$endpoint"
+        
+        local status=$(curl -s -o /dev/null -w "%{http_code}" \
+                      --cacert "$IG_CA_CERT_FILE" \
+                      --max-time 5 \
+                      "$url" 2>/dev/null || echo "000")
+        
+        if [[ "$status" == "200" ]]; then
+            success "$name: OK (HTTP $status)"
+        else
+            error "$name: Failed (HTTP $status)"
+            all_good=false
+        fi
+    done
+    
+    # Check deployed routes
+    info "Checking deployed routes..."
+    if [[ -d "$IG_ROUTES" ]]; then
+        local route_count=$(ls -1 "$IG_ROUTES"/*.json 2>/dev/null | wc -l)
+        info "Routes configured: $route_count"
+        
+        # Test specific routes if they exist
+        if [[ -f "$IG_ROUTES/99-default.json" ]]; then
+            local default_status=$(curl -s -o /dev/null -w "%{http_code}" \
+                                  "http://$IG_HOSTNAME:$IG_HTTP_PORT/" 2>/dev/null || echo "000")
+            if [[ "$default_status" =~ ^(200|302)$ ]]; then
+                success "Default route: Active"
+            else
+                warning "Default route: Not responding (HTTP $default_status)"
+            fi
+        fi
+        
+        # Platform UI route
+        if [[ -f "$IG_ROUTES/20-platform.json" ]]; then
+            local platform_status=$(curl -s -o /dev/null -w "%{http_code}" \
+                                   "https://$IG_HOSTNAME:$IG_HTTPS_PORT/platform/" 2>/dev/null || echo "000")
+            if [[ "$platform_status" =~ ^(200|302)$ ]]; then
+                success "Platform UI route: Active"
+            else
+                warning "Platform UI route: Not responding (HTTP $platform_status)"
+            fi
+        fi
+    fi
+    
+    # Check process health
+    if [[ -f "$IG_PID_FILE" ]]; then
+        local pid=$(cat "$IG_PID_FILE")
+        if kill -0 "$pid" 2>/dev/null; then
+            # Get process info
+            local cpu=$(ps -p "$pid" -o %cpu= | tr -d ' ')
+            local mem=$(ps -p "$pid" -o %mem= | tr -d ' ')
+            local etime=$(ps -p "$pid" -o etime= | tr -d ' ')
+            
+            info "Process health (PID: $pid):"
+            echo "  - CPU Usage: ${cpu}%"
+            echo "  - Memory Usage: ${mem}%"
+            echo "  - Uptime: $etime"
+        fi
+    fi
+    
+    # Check logs for errors
+    local log_file="$IG_DIR/logs/route-system.log"
+    if [[ -f "$log_file" ]]; then
+        local recent_errors=$(tail -100 "$log_file" 2>/dev/null | grep -c "ERROR" || echo 0)
+        if [[ $recent_errors -gt 0 ]]; then
+            warning "Found $recent_errors errors in recent logs"
+        else
+            success "No recent errors in logs"
+        fi
+    fi
+    
+    if [[ "$all_good" == "true" ]]; then
+        success "All health checks passed"
+    else
+        error "Some health checks failed"
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Display ready message
+# -----------------------------------------------------------------------------
+function show_ready() {
+    echo
+    success "===== PingGateway Installation Complete ====="
+    info "IG is ready and listening on:"
+    echo "  • HTTP:  http://$IG_HOSTNAME:$IG_HTTP_PORT"
+    echo "  • HTTPS: https://$IG_HOSTNAME:$IG_HTTPS_PORT"
+    echo
+    info "Configuration:"
+    echo "  • Config directory: $IG_CONFIG"
+    echo "  • Routes directory: $IG_ROUTES"
+    echo "  • Temp directory: $IG_TMP_DIR"
+    echo
+    info "Management:"
+    echo "  • API Info: http://$IG_HOSTNAME:$IG_HTTP_PORT/openig/api/info"
+    echo "  • Health check: http://$IG_HOSTNAME:$IG_HTTP_PORT/openig/ping"
+    echo
+    info "Next steps:"
+    echo "  1. Deploy additional routes as needed"
+    echo "  2. Configure handlers and filters"
+    echo "  3. Set up monitoring and logging"
+    echo "  4. Run platform UI installation: bash $UI_SCRIPT"
+    echo
+}
+
+# -----------------------------------------------------------------------------
+# Main execution
+# -----------------------------------------------------------------------------
+function main() {
+    info "===== Starting PingGateway Installation ====="
+    info "IG Version: $IG_VERSION"
+    info "Installation time: $(date)"
+    echo
+    
+    # Parse command line options
+    local config_mode="ui"
+    if [[ "${1:-}" == "--noui" ]]; then
+        config_mode="noui"
+        info "Installing IG without UI routes"
+    fi
+    
+    # Validate prerequisites
+    validate_prerequisites
+    
+    # Clean up previous installation
+    clear_ig
+    
+    # Prepare TLS keys
+    prepare_keys
+    
+    # Install IG
+    install_ig
+    
+    # Deploy configuration
+    copy_ig_files "$config_mode"
+    
+    # Start IG
+    start_ig
+    
+    # Verify health
+    verify_ig_health
+    
+    # Show ready message
+    show_ready
+    
+    # Clear trap on success
+    trap - ERR
+}
+
+# Execute main function
+main "$@"

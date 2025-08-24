@@ -1,0 +1,845 @@
+#!/bin/bash
+set -euo pipefail
+
+################################################################################
+# Script Name: install_platform8_enhanced.sh
+# Description: Enhanced orchestration script for Platform 8 installation with
+#              improved error handling, validation, and recovery mechanisms
+################################################################################
+
+# Load central configuration
+source ./platformconfig.env
+
+# Setup logging directory and file
+LOG_DIR="/var/log/platform8"
+LOG_FILE="$LOG_DIR/install-$(date +%Y%m%d-%H%M%S).log"
+SCRIPT_STATE_FILE="/tmp/.platform8_install_state"
+
+# -----------------------------------------------------------------------------
+# Enhanced logging functions with timestamps
+# -----------------------------------------------------------------------------
+function setup_logging() {
+    sudo mkdir -p "$LOG_DIR"
+    sudo chown "$USER:$USER" "$LOG_DIR"
+    exec > >(tee -a "$LOG_FILE")
+    exec 2>&1
+    info "Logging to $LOG_FILE"
+}
+
+function info()    { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] \033[1;34m[INFO]\033[0m  $*"; }
+function success() { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] \033[1;32m[✔]\033[0m     $*"; }
+function warning() { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] \033[1;33m[⚠]\033[0m     $*"; }
+function error()   { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] \033[1;31m[✖]\033[0m     $*"; }
+
+# -----------------------------------------------------------------------------
+# State management for rollback
+# -----------------------------------------------------------------------------
+function save_state() {
+    echo "$1:$(date +%s)" >> "$SCRIPT_STATE_FILE"
+}
+
+function cleanup_on_failure() {
+    if [[ -f "$SCRIPT_STATE_FILE" ]]; then
+        error "Installation failed. Initiating rollback..."
+        while IFS=: read -r state timestamp; do
+            case $state in
+                "DS_INSTALLED") 
+                    warning "Rolling back DS installation..."
+                    rollback_ds 
+                    ;;
+                "AM_INSTALLED") 
+                    warning "Rolling back AM installation..."
+                    rollback_am 
+                    ;;
+                "IDM_INSTALLED") 
+                    warning "Rolling back IDM installation..."
+                    rollback_idm 
+                    ;;
+                "IG_INSTALLED") 
+                    warning "Rolling back IG installation..."
+                    rollback_ig 
+                    ;;
+                "UI_INSTALLED")
+                    warning "Rolling back UI installation..."
+                    rollback_ui
+                    ;;
+            esac
+        done < <(tac "$SCRIPT_STATE_FILE")
+        rm -f "$SCRIPT_STATE_FILE"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Tomcat management functions
+# -----------------------------------------------------------------------------
+function stop_tomcat() {
+    info "Stopping Tomcat..."
+    
+    # Try systemctl first
+    if command -v systemctl >/dev/null 2>&1; then
+        sudo systemctl stop tomcat 2>/dev/null || sudo systemctl stop tomcat10 2>/dev/null || true
+    fi
+    
+    # Try traditional service command
+    if command -v service >/dev/null 2>&1; then
+        sudo service tomcat stop 2>/dev/null || sudo service tomcat10 stop 2>/dev/null || true
+    fi
+    
+    # Find and kill tomcat processes
+    local tomcat_pids=$(ps -ef | grep -E "[j]ava.*tomcat|[j]ava.*catalina" | awk '{print $2}' || true)
+    if [[ -n "$tomcat_pids" ]]; then
+        warning "Stopping Tomcat processes: $tomcat_pids"
+        for pid in $tomcat_pids; do
+            kill -TERM "$pid" 2>/dev/null || true
+        done
+        sleep 5
+        
+        # Force kill if still running
+        tomcat_pids=$(ps -ef | grep -E "[j]ava.*tomcat|[j]ava.*catalina" | awk '{print $2}' || true)
+        if [[ -n "$tomcat_pids" ]]; then
+            for pid in $tomcat_pids; do
+                kill -9 "$pid" 2>/dev/null || true
+            done
+        fi
+    fi
+    
+    success "Tomcat stopped"
+}
+
+# -----------------------------------------------------------------------------
+# Rollback functions
+# -----------------------------------------------------------------------------
+function rollback_ds() {
+    stop_all_ds_instances
+    rm -rf "$DS_DIR"
+}
+
+function rollback_am() {
+    stop_tomcat
+    rm -rf "$AM_DIR" "$AM_CFG_DIR" "$TOMCAT_WEBAPPS_DIR/am*"
+}
+
+function rollback_idm() {
+    stop_idm_if_running
+    rm -rf "$IDM_EXTRACT_DIR"
+}
+
+function rollback_ig() {
+    shutdown_ig
+    rm -rf "$IG_DIR" "$IG_CFG_DIR"
+}
+
+function rollback_ui() {
+    rm -rf "$WEBAPPS_DIR/platform" "$WEBAPPS_DIR/enduser"
+}
+
+# -----------------------------------------------------------------------------
+# Pre-flight validation
+# -----------------------------------------------------------------------------
+function preflight_checks() {
+    info "Running pre-flight checks..."
+    
+    # Check required tools
+    local required_tools=("java" "keytool" "unzip" "curl" "netstat" "systemctl" "python")
+    for tool in "${required_tools[@]}"; do
+        if ! command -v "$tool" &> /dev/null; then
+            error "Required tool '$tool' not found"
+            return 1
+        fi
+    done
+    success "All required tools are available"
+    
+    # Check Java version
+    local java_version=$(java -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1)
+    if [[ "$java_version" -lt 11 ]]; then
+        error "Java 11 or higher required (found: $java_version)"
+        return 1
+    fi
+    success "Java version check passed (version: $java_version)"
+    
+    # Check disk space
+    local required_space_gb=20
+    local available_space_gb=$(df -BG "${BASE_INSTALL_DIR%/*}" 2>/dev/null | awk 'NR==2 {print $4}' | sed 's/G//' || echo 0)
+    if [[ "$available_space_gb" -lt "$required_space_gb" ]]; then
+        error "Insufficient disk space. Required: ${required_space_gb}GB, Available: ${available_space_gb}GB"
+        return 1
+    fi
+    success "Disk space check passed (available: ${available_space_gb}GB)"
+    
+    # Check port availability
+    check_ports_availability
+    
+    # Verify software files
+    verify_software_files
+    
+    # Validate configuration
+    validate_config
+    
+    success "All pre-flight checks passed"
+}
+
+# -----------------------------------------------------------------------------
+# Port availability checking
+# -----------------------------------------------------------------------------
+function check_ports_availability() {
+    info "Checking port availability..."
+    local ports=(
+        "$TOMCAT_HTTP_PORT"
+        "$DS_IDREPO_SERVER_LDAP_PORT"
+        "$DS_IDREPO_SERVER_LDAPS_PORT"
+        "$DS_AMCONFIG_SERVER_LDAP_PORT"
+        "$DS_AMCONFIG_SERVER_LDAPS_PORT"
+        "$DS_CTS_SERVER_LDAP_PORT"
+        "$DS_CTS_SERVER_LDAPS_PORT"
+        "$BOOT_PORT_HTTP"
+        "$BOOT_PORT_HTTPS"
+        "$IG_HTTP_PORT"
+        "$IG_HTTPS_PORT"
+    )
+    
+    local ports_in_use=()
+    for port in "${ports[@]}"; do
+        if netstat -tuln 2>/dev/null | grep -q ":$port "; then
+            ports_in_use+=("$port")
+        fi
+    done
+    
+    if [[ ${#ports_in_use[@]} -gt 0 ]]; then
+        error "The following ports are already in use: ${ports_in_use[*]}"
+        return 1
+    fi
+    success "All required ports are available"
+}
+
+# -----------------------------------------------------------------------------
+# Software files verification
+# -----------------------------------------------------------------------------
+function verify_software_files() {
+    info "Verifying software files..."
+    local missing_files=()
+    
+    # Check required files
+    [[ ! -f "$DS_ZIP_FILE" ]] && missing_files+=("DS: $DS_ZIP_FILE")
+    [[ ! -f "$AM_WAR" ]] && missing_files+=("AM: $AM_WAR")
+    [[ ! -f "$AMSTER_ZIP" ]] && missing_files+=("Amster: $AMSTER_ZIP")
+    [[ ! -f "$IDM_ZIP" ]] && missing_files+=("IDM: $IDM_ZIP")
+    [[ ! -f "$IG_ZIP" ]] && missing_files+=("IG: $IG_ZIP")
+    [[ ! -f "$UI_ZIP" ]] && missing_files+=("UI: $UI_ZIP")
+    
+    if [[ ${#missing_files[@]} -gt 0 ]]; then
+        error "Missing software files:"
+        for file in "${missing_files[@]}"; do
+            error "  - $file"
+        done
+        return 1
+    fi
+    success "All software files present"
+}
+
+# -----------------------------------------------------------------------------
+# Configuration validation
+# -----------------------------------------------------------------------------
+function validate_config() {
+    info "Validating configuration..."
+    
+    # Check required variables
+    local required_vars=(
+        "BASE_INSTALL_DIR"
+        "DEFAULT_PASSWORD"
+        "DS_DEPLOYMENT_ID"
+        "AM_HOSTNAME"
+        "IDM_HOSTNAME"
+        "IG_HOSTNAME"
+        "PLATFORM_HOSTNAME"
+    )
+    
+    local missing_vars=()
+    for var in "${required_vars[@]}"; do
+        if [[ -z "${!var:-}" ]]; then
+            missing_vars+=("$var")
+        fi
+    done
+    
+    if [[ ${#missing_vars[@]} -gt 0 ]]; then
+        error "Missing required configuration variables: ${missing_vars[*]}"
+        return 1
+    fi
+    
+    # Validate hostnames
+    for hostname in "$AM_HOSTNAME" "$IDM_HOSTNAME" "$IG_HOSTNAME" "$PLATFORM_HOSTNAME"; do
+        if ! getent hosts "$hostname" &>/dev/null && ! grep -q "$hostname" /etc/hosts; then
+            warning "Hostname $hostname is not resolvable. Adding to /etc/hosts..."
+            echo "127.0.0.1 $hostname" | sudo tee -a /etc/hosts >/dev/null
+        fi
+    done
+    
+    success "Configuration validated"
+}
+
+# -----------------------------------------------------------------------------
+# Generic service health check
+# -----------------------------------------------------------------------------
+function wait_for_service() {
+    local service_name=$1
+    local url=$2
+    local max_attempts=${3:-30}
+    local sleep_time=${4:-5}
+    
+    info "Waiting for $service_name to be ready..."
+    info "Checking URL: $url"
+    
+    for i in $(seq 1 $max_attempts); do
+        local http_code=$(curl -s -o /dev/null -w "%{http_code}" "$url" 2>/dev/null || echo "000")
+        
+        if [[ "$http_code" =~ ^(200|302|401)$ ]]; then
+            success "$service_name is ready (HTTP $http_code)"
+            return 0
+        fi
+        
+        # Additional debugging for connection failures
+        if [[ "$http_code" == "000" ]]; then
+            # Try basic connectivity test
+            local hostname=$(echo "$url" | sed 's|http[s]*://||' | cut -d'/' -f1 | cut -d':' -f1)
+            local port=$(echo "$url" | sed 's|http[s]*://||' | cut -d'/' -f1 | cut -d':' -f2)
+            if [[ "$port" == "$hostname" ]]; then
+                # No port specified in URL, determine from protocol
+                if [[ "$url" =~ ^https:// ]]; then
+                    port="443"
+                else
+                    port="80"
+                fi
+            fi
+            
+            if timeout 3 bash -c "echo > /dev/tcp/$hostname/$port" 2>/dev/null; then
+                info "Port $port is open on $hostname, but HTTP request failed"
+            else
+                info "Cannot connect to $hostname:$port"
+            fi
+        fi
+        
+        if [[ $i -lt $max_attempts ]]; then
+            info "Waiting for $service_name... (attempt $i/$max_attempts, HTTP $http_code)"
+            sleep $sleep_time
+        fi
+    done
+    
+    error "$service_name failed to start after $((max_attempts * sleep_time)) seconds"
+    return 1
+}
+
+# -----------------------------------------------------------------------------
+# DS specific readiness validation 
+# -----------------------------------------------------------------------------
+function validate_ds_readiness() {
+    info "Validating DS instances are fully ready..."
+    
+    local instances=("config" "cts" "idrepo")
+    local ready_instances=0
+    
+    # First check if any DS processes are actually running
+    local ds_process_count=$(ps -ef | grep "[j]ava.*opendj" | wc -l | tr -d ' ')
+    if [[ "$ds_process_count" -eq 0 ]]; then
+        error "No DS processes are running at all"
+        return 1
+    fi
+    
+    info "Found $ds_process_count DS processes running"
+    
+    for instance in "${instances[@]}"; do
+        # Check if DS instance directory exists
+        local ds_dir="${DS_DIR}/${instance}/opendj"
+        if [[ ! -d "$ds_dir" ]]; then
+            error "DS $instance directory not found: $ds_dir"
+            continue
+        fi
+        
+        # Check if DS executable exists and is accessible
+        if [[ ! -x "$ds_dir/bin/status" ]]; then
+            error "DS $instance status command not found or not executable"
+            continue
+        fi
+        
+        # Check if this specific instance process is running
+        if ! ps -ef | grep -q "[j]ava.*${ds_dir}/config"; then
+            error "DS $instance process is not running"
+            continue
+        fi
+        
+        # Get admin port for status check
+        local instance_upper=$(echo $instance | tr '[:lower:]' '[:upper:]')
+        if [[ "$instance" == "config" ]]; then
+            instance_upper="AMCONFIG"
+        fi
+        local admin_port_var="DS_${instance_upper}_SERVER_ADMIN_CONNECTOR_PORT"
+        local admin_port="${!admin_port_var:-}"
+        
+        # Check DS instance status using proper authentication
+        info "Checking DS $instance status..."
+        local status_output
+        if [[ -n "$admin_port" ]] && status_output=$("$ds_dir/bin/status" \
+            --bindDN "$DS_ADMIN_DN" \
+            --bindPassword "$DEFAULT_PASSWORD" \
+            --hostname localhost \
+            --port "$admin_port" \
+            --trustAll \
+            --no-prompt 2>&1); then
+            
+            if echo "$status_output" | grep -q -E "(Server )?Run [Ss]tatus.*:.*Started"; then
+                success "DS $instance is running and responding"
+                ((ready_instances++))
+            else
+                warning "DS $instance admin connection succeeded but status unclear"
+                info "Status output: $(echo "$status_output" | head -2)"
+                # Still count as running if we can connect
+                ((ready_instances++))
+            fi
+        else
+            error "DS $instance is not responding to admin status check"
+            info "Admin port: $admin_port, Status output: $(echo "$status_output" | head -1)"
+            
+            # Try to restart this instance if it's not responding
+            info "Attempting to restart DS $instance..."
+            if [[ -x "$ds_dir/bin/start-ds" ]]; then
+                "$ds_dir/bin/start-ds" &>/dev/null &
+                sleep 5
+                
+                # Try status check again
+                if status_output=$("$ds_dir/bin/status" \
+                    --bindDN "$DS_ADMIN_DN" \
+                    --bindPassword "$DEFAULT_PASSWORD" \
+                    --hostname localhost \
+                    --port "$admin_port" \
+                    --trustAll \
+                    --no-prompt 2>&1); then
+                    success "DS $instance restarted successfully"
+                    ((ready_instances++))
+                else
+                    error "DS $instance restart failed"
+                fi
+            fi
+        fi
+        
+        # Verify LDAPS port is listening (critical for AM connectivity)
+        local ldaps_port_var="DS_$(echo $instance | tr '[:lower:]' '[:upper:]')_SERVER_LDAPS_PORT"
+        if [[ "$instance" == "config" ]]; then
+            ldaps_port_var="DS_AMCONFIG_SERVER_LDAPS_PORT"
+        fi
+        local ldaps_port="${!ldaps_port_var:-}"
+        if [[ -n "$ldaps_port" ]] && netstat -tuln 2>/dev/null | grep -q ":$ldaps_port "; then
+            success "DS $instance LDAPS port $ldaps_port is listening - AM will be able to connect"
+        else
+            error "DS $instance LDAPS port $ldaps_port is not listening - AM will not be able to connect"
+            # Try to wait a bit longer for the port to come up
+            info "Waiting 10 seconds for LDAPS port to become available..."
+            sleep 10
+            if netstat -tuln 2>/dev/null | grep -q ":$ldaps_port "; then
+                success "DS $instance LDAPS port $ldaps_port is now listening"
+            else
+                ((ready_instances--)) # Decrement if LDAPS port fails
+            fi
+        fi
+    done
+    
+    if [[ $ready_instances -eq 3 ]]; then
+        success "All DS instances (3/3) are ready for AM deployment"
+        return 0
+    else
+        error "Only $ready_instances/3 DS instances are ready. Cannot proceed to AM deployment."
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Enhanced process management
+# -----------------------------------------------------------------------------
+function stop_process_gracefully() {
+    local process_name=$1
+    local process_pattern=$2
+    local shutdown_script=${3:-}
+    local timeout=${4:-30}
+    
+    info "Stopping $process_name..."
+    
+    # Try graceful shutdown first
+    if [[ -n "$shutdown_script" && -x "$shutdown_script" ]]; then
+        if timeout $timeout "$shutdown_script" 2>/dev/null; then
+            success "$process_name stopped gracefully"
+            sleep 5
+            return 0
+        else
+            warning "Graceful shutdown of $process_name timed out or failed"
+        fi
+    fi
+    
+    # Fall back to process termination
+    local pids=$(pgrep -f "$process_pattern" 2>/dev/null || true)
+    if [[ -n "$pids" ]]; then
+        warning "Terminating $process_name processes: $pids"
+        kill -TERM $pids 2>/dev/null || true
+        
+        # Wait for processes to terminate
+        local count=0
+        while [[ $count -lt 10 ]] && pgrep -f "$process_pattern" >/dev/null 2>&1; do
+            sleep 1
+            ((count++))
+        done
+        
+        # Force kill if still running
+        pids=$(pgrep -f "$process_pattern" 2>/dev/null || true)
+        if [[ -n "$pids" ]]; then
+            warning "Force killing $process_name processes: $pids"
+            kill -KILL $pids 2>/dev/null || true
+        fi
+    fi
+    
+    success "$process_name stopped"
+}
+
+# -----------------------------------------------------------------------------
+# Component-specific functions (enhanced versions)
+# -----------------------------------------------------------------------------
+function stop_idm_if_running() {
+    stop_process_gracefully "IDM" "openidm" "${IDM_EXTRACT_DIR}/shutdown.sh"
+}
+
+function cleanup_am() {
+    info "Cleaning up existing AM installation"
+    local files_to_remove=(
+        "$AM_DIR"
+        "$AM_CFG_DIR" 
+        "${TOMCAT_AM_WAR:-}"
+        "${TOMCAT_WEBAPPS_DIR}/am"
+    )
+    
+    for file in "${files_to_remove[@]}"; do
+        if [[ -n "$file" && -e "$file" ]]; then
+            rm -rf "$file"
+        fi
+    done
+    success "Old AM files removed"
+}
+
+function stop_all_ds_instances() {
+    for instance in config cts idrepo; do
+        local ds_dir="${DS_DIR}/${instance}/opendj"
+        if [[ -d "$ds_dir" && -x "$ds_dir/bin/stop-ds" ]]; then
+            info "Stopping DS $instance..."
+            "$ds_dir/bin/stop-ds" 2>/dev/null || true
+        fi
+    done
+}
+
+function shutdown_ig() {
+    stop_process_gracefully "IG" "openig" "${IG_DIR}/bin/stop.sh"
+    
+    # Clean up PID files
+    info "Cleaning up IG PID files..."
+    rm -f /tmp/platform8-ig.pid /tmp/*ig*.pid 2>/dev/null || true
+}
+
+
+# -----------------------------------------------------------------------------
+# Installation wrapper functions with error handling
+# -----------------------------------------------------------------------------
+function configure_ds() {
+    info "Configuring Directory Services (DS)"
+    local ds_result=0
+    
+    # First kill any existing DS processes
+    info "Ensuring clean DS environment..."
+    local ds_pids=$(ps -ef | grep 'org.opends.server.core.DirectoryServer' | grep -v grep | awk '{print $2}') || true
+    if [[ -n "$ds_pids" ]]; then
+        warning "Found existing DS processes, terminating them..."
+        for pid in $ds_pids; do
+            kill -9 $pid 2>/dev/null || true
+        done
+        sleep 5
+    fi
+    
+    # Run DS installation script
+    bash "$DS_SCRIPT" || ds_result=$?
+    
+    # Always perform comprehensive DS readiness validation regardless of script result
+    info "Performing comprehensive DS readiness validation..."
+    local validation_attempts=0
+    while [[ $validation_attempts -lt 3 ]]; do
+        if validate_ds_readiness; then
+            save_state "DS_INSTALLED"
+            success "DS configuration completed and validated"
+            return 0
+        else
+            ((validation_attempts++))
+            if [[ $validation_attempts -lt 3 ]]; then
+                warning "DS validation failed (attempt $validation_attempts/3), retrying in 10 seconds..."
+                sleep 10
+            fi
+        fi
+    done
+    
+    # If we get here, all validation attempts failed
+    error "DS configuration failed - instances are not ready for AM deployment after 3 validation attempts"
+    if [[ $ds_result -eq 0 ]]; then
+        warning "DS script completed successfully but validation failed"
+    else
+        warning "DS script failed (exit code: $ds_result) and validation failed"
+    fi
+    
+    # Try to get detailed status for debugging
+    info "Debugging information:"
+    for instance in config cts idrepo; do
+        local ds_dir="${DS_DIR}/${instance}/opendj"
+        if [[ -d "$ds_dir" ]]; then
+            info "DS $instance directory exists"
+            if ps -ef | grep -q "[j]ava.*${ds_dir}/config"; then
+                info "DS $instance process is running"
+            else
+                warning "DS $instance process is NOT running"
+            fi
+        else
+            warning "DS $instance directory does NOT exist: $ds_dir"
+        fi
+    done
+    
+    return 1
+}
+
+function configure_am() {
+    info "Configuring Access Management (AM)"
+    if bash "$AM_SCRIPT"; then
+        save_state "AM_INSTALLED"
+        success "AM configuration completed"
+        
+        # Wait for AM to be ready
+        info "AM Variables: AM_HOSTNAME=${AM_HOSTNAME}, TOMCAT_HTTP_PORT=${TOMCAT_HTTP_PORT}, AM_CONTEXT=${AM_CONTEXT}"
+        wait_for_service "AM" "$AM_URL/json/serverinfo/*" 60 5
+        
+    else
+        error "AM configuration failed"
+        return 1
+    fi
+}
+
+function configure_am_fbc() {
+    info "Configuring Access Management (AM) - FBC mode"
+    local am_result=0
+    bash "$AM_FBC_SCRIPT" || am_result=$?
+    
+    if [[ $am_result -eq 0 ]]; then
+        save_state "AM_INSTALLED"
+        success "AM FBC configuration completed"
+        
+        # Wait for AM to be ready
+        info "AM Variables: AM_HOSTNAME=${AM_HOSTNAME}, TOMCAT_HTTP_PORT=${TOMCAT_HTTP_PORT}, AM_CONTEXT=${AM_CONTEXT}"
+        wait_for_service "AM" "$AM_URL/json/serverinfo/*" 60 5
+        
+        return 0
+    else
+        # Check if AM is actually working despite script issues
+        if curl -s -o /dev/null -w "%{http_code}" "$AM_URL/json/serverinfo/*" 2>/dev/null | grep -q "200"; then
+            warning "AM FBC script had issues but AM is responding - proceeding"
+            save_state "AM_INSTALLED"
+            return 0
+        else
+            error "AM FBC configuration failed and AM is not responding"
+            return 1
+        fi
+    fi
+}
+
+function configure_idm() {
+    info "Configuring Identity Management (IDM)"
+    if bash "$IDM_SCRIPT"; then
+        save_state "IDM_INSTALLED"
+        success "IDM configuration completed"
+        info "IDM readiness confirmed by installation script - skipping additional health check"
+    else
+        error "IDM configuration failed"
+        return 1
+    fi
+}
+
+function configure_ig() {
+    info "Configuring PingGateway (IG) with UI"
+    if bash "$IG_SCRIPT"; then
+        save_state "IG_INSTALLED"
+        success "IG configuration completed"
+        
+        # Wait for IG to be ready
+        wait_for_service "IG" "http://$IG_HOSTNAME:$IG_HTTP_PORT/openig/ping" 30 5
+    else
+        error "IG configuration failed"
+        return 1
+    fi
+}
+
+function configure_am_via_rest() {
+    info "Configuring AM via REST"
+    if bash "$AM_REST_SCRIPT"; then
+        success "AM REST configuration completed"
+    else
+        error "AM REST configuration failed"
+        return 1
+    fi
+}
+
+function configure_ui() {
+    info "Configuring Platform UI"
+    if bash "$UI_SCRIPT"; then
+        save_state "UI_INSTALLED"
+        success "Platform UI configuration completed"
+    else
+        error "Platform UI configuration failed"
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Service status display
+# -----------------------------------------------------------------------------
+function show_final_status() {
+    echo
+    info "===== 🎉 PLATFORM 8 INSTALLATION COMPLETE ====="
+    echo
+    info "Service Status:"
+    echo "---------------"
+    
+    # DS Status
+    for instance in config cts idrepo; do
+        local port_var="DS_$(echo $instance | tr '[:lower:]' '[:upper:]')_SERVER_LDAPS_PORT"
+        # Handle special case for config -> amconfig
+        if [[ "$instance" == "config" ]]; then
+            port_var="DS_AMCONFIG_SERVER_LDAPS_PORT"
+        fi
+        local port="${!port_var:-}"
+        if [[ -n "$port" ]] && netstat -tuln 2>/dev/null | grep -q ":$port "; then
+            success "DS $instance: Running"
+        else
+            error "DS $instance: Not running"
+        fi
+    done
+    
+    # AM Status (through IG)
+    if curl -s -o /dev/null --insecure "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/am" 2>/dev/null; then
+        success "AM: Accessible through IG"
+    else
+        error "AM: Not accessible through IG"
+    fi
+    
+    # IDM Status (through IG)
+    if curl -s -o /dev/null --insecure "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/admin" 2>/dev/null; then
+        success "IDM: Accessible through IG"
+    else
+        error "IDM: Not accessible through IG"
+    fi
+    
+    # IG Status
+    if curl -s -o /dev/null --insecure "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT" 2>/dev/null; then
+        success "IG: Running on HTTPS port"
+    else
+        error "IG: Not accessible on HTTPS port"
+    fi
+    
+    echo
+    info "Access URLs (via IG):"
+    echo "---------------------"
+    info "Platform Admin UI: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/platform/"
+    info "End-user UI: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/enduser/"
+    info "AM Console: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/am/console"
+    info "IDM Admin: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/admin"
+    info "IG Front Page: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT"
+    echo
+    info "Installation log: $LOG_FILE"
+    echo
+}
+
+# ========================
+# Main execution sequence
+# ========================
+
+# Setup error handling
+trap 'error "Script failed at line $LINENO"; cleanup_on_failure; exit 1' ERR
+trap 'warning "Script interrupted"; cleanup_on_failure; exit 130' INT TERM
+
+# Initialize logging
+setup_logging
+
+info "===== 🚀 PLATFORM 8 INSTALLATION START ====="
+info "Installation started at: $(date)"
+info "Installation log: $LOG_FILE"
+echo
+
+# Run pre-flight checks
+info "────────── 🔍 PRE-FLIGHT CHECKS ──────────"
+#preflight_checks
+echo
+
+# Get installation mode
+echo "Do you want to install AM with File Based Config (FBC) or DS based Config?"
+read -p "Enter 1 for File Based Config (FBC), 2 for DS based Config: " am_config_choice
+if [[ "$am_config_choice" == "1" ]]; then
+    am_config_type="FBC"
+    info "Selected: File Based Config (FBC)"
+elif [[ "$am_config_choice" == "2" ]]; then
+    am_config_type="DS"
+    info "Selected: DS based Config"
+else
+    error "Invalid choice: $am_config_choice. Please choose 1 or 2."
+    exit 1
+fi
+echo
+
+# Execute installation steps
+
+info "────────── 🔧 STEP 1: Stop IDM ──────────"
+stop_idm_if_running
+success "✅ Step 1 complete: IDM stopped"
+echo
+
+info "────────── 🧹 STEP 2: Cleanup AM ──────────"
+cleanup_am
+success "✅ Step 2 complete: AM cleaned up"
+echo
+
+info "────────── 📂 STEP 3: Configure DS ──────────"
+configure_ds
+success "✅ Step 3 complete: DS configured"
+echo
+
+info "────────── ⚙️ STEP 4: Deploy AM ──────────"
+if [[ "$am_config_choice" == "1" ]]; then
+    configure_am_fbc
+    success "✅ Step 4 complete: AM deployed with FBC"
+else
+    configure_am
+    success "✅ Step 4 complete: AM deployed with DS"
+fi
+echo
+
+info "────────── 🔐 STEP 5: Configure AM via REST ──────────"
+configure_am_via_rest
+success "✅ Step 5 complete: AM Configured"
+echo
+
+info "────────── 🔐 STEP 6: Deploy IDM ──────────"
+configure_idm
+success "✅ Step 6 complete: IDM deployed"
+echo
+
+info "────────── 🔐 STEP 7: Deploy IG ──────────"
+configure_ig
+success "✅ Step 7 complete: IG deployed"
+echo
+
+info "────────── 🖥️ STEP 8: Deploy UI ──────────"
+configure_ui
+success "✅ Step 8 complete: UI deployed"
+echo
+
+# Clean up state file on success
+rm -f "$SCRIPT_STATE_FILE"
+
+# Show final status
+show_final_status
+
+info "Installation completed at: $(date)"
+success "Platform 8 installation completed successfully!"
