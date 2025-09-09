@@ -239,7 +239,7 @@ function clear_logs() {
 function update_passwords() {
     warning "Password update functionality"
     echo "This will update the default password across all components."
-    echo "Current password: $DEFAULT_PASSWORD"
+    echo "Current password: [HIDDEN]"
     echo
     read -s -p "Enter new password: " new_password
     echo

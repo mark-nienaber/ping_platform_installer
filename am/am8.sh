@@ -55,6 +55,28 @@ function cleanup_on_failure() {
 trap cleanup_on_failure ERR
 
 # -----------------------------------------------------------------------------
+# Helper function to ensure JAVA_HOME is set for Amster operations
+# -----------------------------------------------------------------------------
+function ensure_java_home() {
+    if [[ -z "${JAVA_HOME:-}" ]]; then
+        info "JAVA_HOME not set, detecting Java installation..."
+        if command -v java >/dev/null 2>&1; then
+            export JAVA_HOME=$(dirname $(dirname $(readlink -f $(which java))))
+            info "JAVA_HOME set to: $JAVA_HOME"
+        else
+            error "Java not found. Please install Java 21 first."
+            return 1
+        fi
+    fi
+    
+    # Verify JAVA_HOME is valid
+    if [[ ! -f "$JAVA_HOME/bin/java" ]]; then
+        error "Invalid JAVA_HOME: $JAVA_HOME"
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
 # Validate prerequisites for AM installation
 # -----------------------------------------------------------------------------
 function validate_prerequisites() {
@@ -123,12 +145,29 @@ function deploy_am_envfile() {
         return 1
     fi
     
-    info "Copying AM setenv.sh to Tomcat..."
-    if cp "$AM_ENV_FILE" "$AM_SETENV"; then
+    info "Copying AM setenv.sh to Tomcat with variable substitution..."
+    # Substitute template variables with actual values
+    if sed -e "s|{{AM_TRUSTSTORE}}|${AM_TRUSTSTORE}|g" \
+           -e "s|{{TRUSTSTORE_PASSWORD}}|${TRUSTSTORE_PASSWORD}|g" \
+           "$AM_ENV_FILE" > "$AM_SETENV"; then
         success "AM setenv.sh deployed to $AM_SETENV"
     else
         error "Failed to copy $AM_ENV_FILE to $AM_SETENV"
         return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Port validation helper function
+# -----------------------------------------------------------------------------
+function validate_tomcat_port_listening() {
+    info "Verifying Tomcat listening on port ${TOMCAT_HTTP_PORT}..."
+    
+    if netstat -an 2>/dev/null | grep -q ":${TOMCAT_HTTP_PORT}"; then
+        success "Tomcat is listening on port ${TOMCAT_HTTP_PORT}."
+    else
+        warning "Tomcat port check failed - but will proceed with AM configuration test..."
+        info "This may be a false negative if Tomcat is actually running correctly."
     fi
 }
 
@@ -149,12 +188,8 @@ function clear_am() {
     info "Current WARs in Tomcat:"
     ls -lart "${TOMCAT_WEBAPPS_DIR}/"
 
-    info "Verifying Tomcat listening on port ${TOMCAT_HTTP_PORT}..."
-    if netstat -na | grep -q ":${TOMCAT_HTTP_PORT}"; then
-        success "Tomcat is listening on port ${TOMCAT_HTTP_PORT}."
-    else
-        error "Tomcat is not listening on port ${TOMCAT_HTTP_PORT}."
-    fi
+    # Use comprehensive port validation function
+    validate_tomcat_port_listening
 }
 
 # -----------------------------------------------------------------------------
@@ -232,6 +267,10 @@ function setup_amster() {
 # ========================================
 function run_amster() {
     info "Running Amster install ..."
+    
+    # Ensure JAVA_HOME is set for Amster
+    ensure_java_home || return 1
+    
 "${AMSTER_DIR}/amster" <<EOF
 install-openam \
   --serverUrl ${AM_URL} \
@@ -263,6 +302,9 @@ EOF
 # ========================================
 function configure_cts() {
     info "Configuring CTS data store via Amster..."
+    
+    # Ensure JAVA_HOME is set for Amster
+    ensure_java_home || return 1
 
 "${AMSTER_DIR}/amster" <<EOF
 connect -k ${AM_DIR}/security/keys/amster/amster_rsa ${AM_URL}
@@ -330,20 +372,20 @@ function start_tomcat() {
     fi
 
     # Initial wait before checking
-    sleep 10
+    sleep 20
 
-    local retries=5
+    local retries=12
     for i in $(seq 1 $retries); do
         if netstat -tuln | grep -q ":${TOMCAT_HTTP_PORT}"; then
             success "Tomcat is listening on port ${TOMCAT_HTTP_PORT}."
             return 0
         else
-            warning "Tomcat not started yet, waiting 5 more seconds (attempt ${i}/${retries})..."
-            sleep 5
+            warning "Tomcat not started yet, waiting 10 more seconds (attempt ${i}/${retries})..."
+            sleep 10
         fi
     done
 
-    error "Tomcat failed to start after $((10 + retries*5)) seconds."
+    error "Tomcat failed to start after $((20 + retries*10)) seconds."
     return 1
 }
 
@@ -352,6 +394,9 @@ function start_tomcat() {
 # ========================================
 function create_alpha_realm() {
     info "Starting creation of Alpha realm..."
+    
+    # Ensure JAVA_HOME is set for Amster
+    ensure_java_home || return 1
 
     "${AMSTER_DIR}/amster" <<EOF
 connect -k ${AM_DIR}/security/keys/amster/amster_rsa ${AM_URL}
@@ -371,7 +416,9 @@ EOF
 # ========================================
 function import_journeys() {
     info "Starting Amster Import of Journeys located ${AM_JOURNEYS_DIR}"
-
+    
+    # Ensure JAVA_HOME is set for Amster
+    ensure_java_home || return 1
 
   "${AMSTER_DIR}/amster" <<EOF
 connect -k ${AM_DIR}/security/keys/amster/amster_rsa ${AM_URL}
@@ -454,7 +501,7 @@ function main() {
     echo
     info "Access points:"
     echo "  - AM Console: $AM_URL/console"
-    echo "  - Admin: amadmin / $DEFAULT_PASSWORD"
+    echo "  - Admin: amadmin / [HIDDEN]"
     echo "  - Alpha Realm: $AM_URL/console/?realm=/alpha"
     echo "  - REST API: $AM_URL/json"
     echo

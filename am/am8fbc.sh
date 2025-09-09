@@ -54,6 +54,28 @@ function cleanup_on_failure() {
 trap cleanup_on_failure ERR
 
 # -----------------------------------------------------------------------------
+# Helper function to ensure JAVA_HOME is set for Amster operations
+# -----------------------------------------------------------------------------
+function ensure_java_home() {
+    if [[ -z "${JAVA_HOME:-}" ]]; then
+        info "JAVA_HOME not set, detecting Java installation..."
+        if command -v java >/dev/null 2>&1; then
+            export JAVA_HOME=$(dirname $(dirname $(readlink -f $(which java))))
+            info "JAVA_HOME set to: $JAVA_HOME"
+        else
+            error "Java not found. Please install Java 21 first."
+            return 1
+        fi
+    fi
+    
+    # Verify JAVA_HOME is valid
+    if [[ ! -f "$JAVA_HOME/bin/java" ]]; then
+        error "Invalid JAVA_HOME: $JAVA_HOME"
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
 # Pre-installation validation
 # -----------------------------------------------------------------------------
 function validate_prerequisites() {
@@ -155,15 +177,19 @@ function clear_am() {
 function deploy_amfbc_envfile() {
     info "Deploying AM FBC environment configuration..."
     
-    # Backup existing setenv.sh if it exists
-    if [[ -f "$AM_SETENV" ]]; then
-        local backup_file="${AM_SETENV}.backup.$(date +%Y%m%d-%H%M%S)"
-        cp "$AM_SETENV" "$backup_file"
-        info "Backed up existing setenv.sh to: $backup_file"
-    fi
     
-    # Copy FBC environment file
-    if ! cp "$AM_FBC_ENV_FILE" "$AM_SETENV"; then
+    # Copy FBC environment file with variable substitution
+    if ! sed -e "s|{{AM_TRUSTSTORE}}|${AM_TRUSTSTORE}|g" \
+             -e "s|{{TRUSTSTORE_PASSWORD}}|${TRUSTSTORE_PASSWORD}|g" \
+             -e "s|{{DS_IDREPO_SERVER}}|${DS_IDREPO_SERVER}|g" \
+             -e "s|{{DS_IDREPO_SERVER_LDAPS_PORT}}|${DS_IDREPO_SERVER_LDAPS_PORT}|g" \
+             -e "s|{{DS_IDREPO_DN}}|${DS_IDREPO_DN}|g" \
+             -e "s|{{DS_AMCONFIG_SERVER}}|${DS_AMCONFIG_SERVER}|g" \
+             -e "s|{{DS_AMCONFIG_SERVER_LDAPS_PORT}}|${DS_AMCONFIG_SERVER_LDAPS_PORT}|g" \
+             -e "s|{{DS_CTS_SERVER}}|${DS_CTS_SERVER}|g" \
+             -e "s|{{DS_CTS_SERVER_LDAPS_PORT}}|${DS_CTS_SERVER_LDAPS_PORT}|g" \
+             -e "s|{{DEFAULT_PASSWORD}}|${DEFAULT_PASSWORD}|g" \
+             "$AM_FBC_ENV_FILE" > "$AM_SETENV"; then
         error "Failed to copy FBC environment file"
         return 1
     fi
@@ -211,7 +237,6 @@ function initialize_fbc_directory() {
         "security/keys/amster"
         "security/keystores"
         "config"
-        "log"
         "var"
         "var/audit"
         "var/debug"
@@ -340,6 +365,9 @@ function deploy_amster_keys() {
 # -----------------------------------------------------------------------------
 function setup_amster() {
     info "Setting up Amster..."
+    
+    # Ensure JAVA_HOME is set for Amster
+    ensure_java_home || return 1
     
     # Remove old Amster directory
     rm -rf "${AMSTER_DIR}"
@@ -525,6 +553,9 @@ function run_amster_fbc_command() {
     local description=$2
     
     info "Executing: $description"
+    
+    # Ensure JAVA_HOME is set for Amster
+    ensure_java_home || return 1
     
     # Clear previous log
     > "$AMSTER_OUTPUT_LOG"
@@ -749,7 +780,7 @@ function main() {
     echo
     info "Access points:"
     echo "  - AM URL: $AM_URL"
-    echo "  - Admin: amadmin / $DEFAULT_PASSWORD"
+    echo "  - Admin: amadmin / [HIDDEN]"
     echo
     echo
 }

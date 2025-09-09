@@ -376,35 +376,54 @@ function copy_idm_config_files() {
     local config_files=($(find "$src_dir" -name "*.json" -type f 2>/dev/null))
     
     if [[ ${#config_files[@]} -eq 0 ]]; then
-        warning "No configuration files found in $src_dir"
-        return 0
+        warning "No JSON configuration files found in $src_dir"
+    else
+        info "Found ${#config_files[@]} JSON configuration files to copy"
+        
+        # Copy each JSON file
+        for file in "${config_files[@]}"; do
+            local filename=$(basename "$file")
+            
+            # Backup existing file if it exists
+            if [[ -f "$IDM_CONFIG_DIR/$filename" ]]; then
+                cp "$IDM_CONFIG_DIR/$filename" "$IDM_CONFIG_DIR/${filename}.backup"
+            fi
+            
+            # Copy new file
+            if cp "$file" "$IDM_CONFIG_DIR/"; then
+                success "Copied: $filename"
+                
+                # Validate JSON syntax
+                if python -m json.tool "$IDM_CONFIG_DIR/$filename" >/dev/null 2>&1; then
+                    info "  ✓ Valid JSON"
+                else
+                    warning "  ⚠ Invalid JSON syntax in $filename"
+                fi
+            else
+                error "Failed to copy: $filename"
+            fi
+        done
     fi
     
-    info "Found ${#config_files[@]} configuration files to copy"
-    
-    # Copy each file
-    for file in "${config_files[@]}"; do
-        local filename=$(basename "$file")
+    # Copy system.properties if it exists
+    local system_properties="$src_dir/system.properties"
+    if [[ -f "$system_properties" ]]; then
+        info "Copying system.properties..."
         
-        # Backup existing file if it exists
-        if [[ -f "$IDM_CONFIG_DIR/$filename" ]]; then
-            cp "$IDM_CONFIG_DIR/$filename" "$IDM_CONFIG_DIR/${filename}.backup"
+        # Backup existing system.properties if it exists
+        if [[ -f "$IDM_CONFIG_DIR/system.properties" ]]; then
+            cp "$IDM_CONFIG_DIR/system.properties" "$IDM_CONFIG_DIR/system.properties.backup"
         fi
         
-        # Copy new file
-        if cp "$file" "$IDM_CONFIG_DIR/"; then
-            success "Copied: $filename"
-            
-            # Validate JSON syntax
-            if python -m json.tool "$IDM_CONFIG_DIR/$filename" >/dev/null 2>&1; then
-                info "  ✓ Valid JSON"
-            else
-                warning "  ⚠ Invalid JSON syntax in $filename"
-            fi
+        # Copy system.properties to conf directory
+        if cp "$system_properties" "$IDM_CONFIG_DIR/"; then
+            success "Copied: system.properties"
         else
-            error "Failed to copy: $filename"
+            error "Failed to copy: system.properties"
         fi
-    done
+    else
+        info "No system.properties file found in $src_dir"
+    fi
     
     success "Configuration files deployed"
 }
@@ -577,7 +596,7 @@ function main() {
     echo "  - Admin UI: http://$IDM_HOSTNAME:$BOOT_PORT_HTTP/admin/"
     echo "  - Self Service: http://$IDM_HOSTNAME:$BOOT_PORT_HTTP/ui/"
     echo "  - REST API: http://$IDM_HOSTNAME:$BOOT_PORT_HTTP/openidm/"
-    echo "  - Admin credentials: openidm-admin / $DEFAULT_PASSWORD"
+    echo "  - Admin credentials: openidm-admin / [HIDDEN]"
     echo
 }
 

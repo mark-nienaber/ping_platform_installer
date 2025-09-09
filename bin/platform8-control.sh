@@ -52,12 +52,13 @@ function start_all_services() {
     
     # Start IDM - depends on DS and AM
     info "Starting IDM..."
-    if [[ -d "$IDM_DIR" && -x "$IDM_DIR/startup.sh" ]]; then
-        cd "$IDM_DIR"
+    if [[ -d "$IDM_EXTRACT_DIR" && -x "$IDM_EXTRACT_DIR/startup.sh" ]]; then
+        cd "$IDM_EXTRACT_DIR"
         nohup ./startup.sh > /dev/null 2>&1 &
         cd - >/dev/null
+        info "IDM startup initiated"
     else
-        warning "IDM not found or startup script not executable"
+        warning "IDM not found or startup script not executable at $IDM_EXTRACT_DIR"
     fi
     
     # Start IG - depends on AM and IDM
@@ -88,10 +89,11 @@ function stop_all_services() {
     
     # Stop IDM
     info "Stopping IDM..."
-    if [[ -d "$IDM_DIR" && -x "$IDM_DIR/shutdown.sh" ]]; then
-        cd "$IDM_DIR"
+    if [[ -d "$IDM_EXTRACT_DIR" && -x "$IDM_EXTRACT_DIR/shutdown.sh" ]]; then
+        cd "$IDM_EXTRACT_DIR"
         ./shutdown.sh > /dev/null 2>&1 || true
         cd - >/dev/null
+        info "IDM shutdown initiated"
     fi
     pkill -f "openidm" 2>/dev/null || true
     
@@ -209,17 +211,35 @@ function create_backup() {
     success "Backup created at $backup_dir"
 }
 
+function install_tomcat() {
+    info "Installing Tomcat 10 using platform8-setup.sh..."
+    
+    local setup_script="./bin/platform8-setup.sh"
+    
+    if [[ ! -f "$setup_script" ]]; then
+        error "Setup script not found: $setup_script"
+    fi
+    
+    if [[ ! -x "$setup_script" ]]; then
+        chmod +x "$setup_script"
+    fi
+    
+    # Run tomcat installation only
+    "$setup_script" tomcat
+}
+
 function show_usage() {
     echo "Platform 8 Service Control Script"
-    echo "Usage: $0 {start|stop|restart|status|backup|help}"
+    echo "Usage: $0 {start|stop|restart|status|backup|install-tomcat|help}"
     echo ""
     echo "Commands:"
-    echo "  start    - Start all Platform 8 services"
-    echo "  stop     - Stop all Platform 8 services"
-    echo "  restart  - Restart all Platform 8 services"
-    echo "  status   - Show status of all services"
-    echo "  backup   - Create configuration backup"
-    echo "  help     - Show this help message"
+    echo "  start         - Start all Platform 8 services"
+    echo "  stop          - Stop all Platform 8 services"
+    echo "  restart       - Restart all Platform 8 services"
+    echo "  status        - Show status of all services"
+    echo "  backup        - Create configuration backup"
+    echo "  install-tomcat - Install Tomcat 10 using platform8-setup.sh"
+    echo "  help          - Show this help message"
     echo ""
     echo "Service startup order: DS → Tomcat(AM) → IDM → IG"
     echo "Service shutdown order: IG → IDM → Tomcat(AM) → DS"
@@ -250,6 +270,9 @@ case "$1" in
         ;;
     backup)
         create_backup
+        ;;
+    install-tomcat)
+        install_tomcat
         ;;
     help|--help|-h)
         show_usage

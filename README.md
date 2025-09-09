@@ -97,10 +97,14 @@ Add all hostnames used in your `platformconfig.env` to your `/etc/hosts` file.
 For example:
 
 ```bash
-127.0.0.1  am.local.id
-127.0.0.1  idm.local.id
-127.0.0.1  ds.local.id
-127.0.0.1  ig.local.id
+127.0.0.1  am.example.com
+127.0.0.1  openidm.example.com
+127.0.0.1  idrepo1.example.com
+127.0.0.1  amconfig1.example.com
+127.0.0.1  cts1.example.com
+127.0.0.1  platform.example.com
+
+
 ```
 
 > ⚠️ Failing to configure `/etc/hosts` may result in certificate and hostname mismatch errors.
