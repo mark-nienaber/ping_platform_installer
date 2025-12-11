@@ -1,7 +1,7 @@
 #!/bin/bash
 
-# Variables
-TOMCAT_VERSION=10.1.44
+# Load TOMCAT_VERSION from platformconfig.env
+source ./platformconfig.env
 INSTALL_DIR=/opt/tomcat
 SERVICE_FILE=/etc/systemd/system/tomcat.service
 TARBALL_URL="https://downloads.apache.org/tomcat/tomcat-10/v${TOMCAT_VERSION}/bin/apache-tomcat-${TOMCAT_VERSION}.tar.gz"

@@ -18,6 +18,16 @@ function success() { echo -e "\033[1;32m[✔]\033[0m     $*"; }
 function warning() { echo -e "\033[1;33m[⚠]\033[0m     $*"; }
 function error()   { echo -e "\033[1;31m[✖]\033[0m     $*"; }
 
+# ==========================
+# Dynamic file detection
+# ==========================
+DS_ZIP_FILE=$(find "${DS_SOFTWARE_DIR}" -name "DS*.zip" -type f | head -n 1)
+if [[ -z "$DS_ZIP_FILE" || ! -f "$DS_ZIP_FILE" ]]; then
+    error "No DS*.zip file found in ${DS_SOFTWARE_DIR}"
+    exit 1
+fi
+info "Using DS file: $DS_ZIP_FILE"
+
 # Track installation state
 INSTALLED_INSTANCES=()
 
@@ -429,6 +439,11 @@ function install_idrepo() {
 }
 
 # -----------------------------------------------------------------------------
+# Note: Disk threshold configuration is now handled by external script
+# ds/configure_disk_thresholds.sh - can be commented out if not needed
+# -----------------------------------------------------------------------------
+
+# -----------------------------------------------------------------------------
 # Enhanced LDAP connectivity testing
 # -----------------------------------------------------------------------------
 function test_ldap_secure_bind() {
@@ -624,7 +639,9 @@ install_cts
 install_idrepo
 
 # Import certificates after all DS instances are installed
-prepare_ds_certs
+prepare_ds_certs || warning "Certificate preparation had issues but continuing..."
+
+# Note: Disk thresholds are configured by the main installer script
 
 # Test all connections
 test_ldap_secure_bind

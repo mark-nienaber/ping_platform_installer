@@ -18,6 +18,18 @@ function success() { echo -e "[$(date '+%H:%M:%S')] \033[1;32m[✔]\033[0m     $
 function warning() { echo -e "[$(date '+%H:%M:%S')] \033[1;33m[⚠]\033[0m     $*"; }
 function error()   { echo -e "[$(date '+%H:%M:%S')] \033[1;31m[✖]\033[0m     $*"; }
 
+# ==========================
+# Dynamic file detection
+# ==========================
+IG_ZIP=$(find "${IG_SOFTWARE_DIR}" -name "PingGateway*.zip" -type f | head -n 1)
+if [[ -z "$IG_ZIP" || ! -f "$IG_ZIP" ]]; then
+    error "No PingGateway*.zip file found in ${IG_SOFTWARE_DIR}"
+    exit 1
+fi
+info "Using IG ZIP file: $IG_ZIP"
+
+# Note: IG_DIR will be set dynamically after extraction when we know the actual directory name
+
 # Process tracking
 IG_PID_FILE="/tmp/platform8-ig.pid"
 INSTALLATION_STATE=""
@@ -152,15 +164,26 @@ function shutdown_ig() {
     fi
     
     # Method 2: Use stop script (suppress error output since PID file issues are common)
-    if [[ "$ig_stopped" == "false" ]] && [[ -x "${IG_DIR}/bin/stop.sh" ]]; then
-        info "Attempting to use stop.sh script..."
-        if "${IG_DIR}/bin/stop.sh" >/dev/null 2>&1; then
-            info "IG stopped using stop.sh script"
-            ig_stopped=true
-            sleep 3
-        else
-            warning "stop.sh script failed (PID file issue) - will use process termination"
-        fi
+    # Try both the configured IG_DIR and the symlink location
+    local stop_script_paths=(
+        "${IG_DIR:-}/bin/stop.sh"
+        "${BASE_INSTALL_DIR}/identity-gateway/bin/stop.sh"
+    )
+
+    if [[ "$ig_stopped" == "false" ]]; then
+        for stop_script in "${stop_script_paths[@]}"; do
+            if [[ -n "$stop_script" && -x "$stop_script" ]]; then
+                info "Attempting to use stop.sh script at: $stop_script"
+                if "$stop_script" >/dev/null 2>&1; then
+                    info "IG stopped using stop.sh script"
+                    ig_stopped=true
+                    sleep 3
+                    break
+                else
+                    warning "stop.sh script failed (PID file issue) - will try next method"
+                fi
+            fi
+        done
     fi
     
     # Method 3: Find and kill by process pattern (look for both openig and java processes running IG)
@@ -208,28 +231,45 @@ function shutdown_ig() {
 # -----------------------------------------------------------------------------
 function clear_ig() {
     info "Removing previous IG installation..."
-    
+
     # Ensure IG is stopped
     shutdown_ig
-    
-    # Remove directories
+
+    # Remove symlink if it exists
+    local symlink_path="${BASE_INSTALL_DIR}/identity-gateway"
+    if [[ -L "$symlink_path" ]]; then
+        info "Removing IG symlink: $symlink_path"
+        rm "$symlink_path"
+    fi
+
+    # Remove all versioned IG directories
+    shopt -s nullglob
+    local ig_patterns=("${BASE_INSTALL_DIR}"/identity-gateway-* "${BASE_INSTALL_DIR}"/PingGateway-*)
+    for dir in "${ig_patterns[@]}"; do
+        if [[ -d "$dir" && ! -L "$dir" ]]; then
+            info "Removing versioned IG directory: $dir"
+            rm -rf "$dir"
+        fi
+    done
+    shopt -u nullglob
+
+    # Remove configuration and security directories
     local dirs_to_remove=(
         "$IG_KEY_DIR"
-        "$IG_DIR"
         "$IG_CFG_DIR"
     )
-    
+
     for dir in "${dirs_to_remove[@]}"; do
         if [[ -d "$dir" ]]; then
             rm -rf "$dir"
             info "Removed: $dir"
         fi
     done
-    
+
     # Clean up any temp files
     rm -f /tmp/ig-*.log
     rm -f "$IG_PID_FILE"
-    
+
     success "Previous IG installation cleaned up"
 }
 
@@ -327,10 +367,38 @@ function install_ig() {
         error "Failed to extract IG"
         return 1
     fi
-    
+
+    # Dynamically detect the extracted directory name
+    # Look for directory that starts with "identity-gateway" or "PingGateway"
+    local EXTRACTED_IG_DIR=$(find "${BASE_INSTALL_DIR}" -maxdepth 1 -type d -name "*identity-gateway*" -o -name "*PingGateway*" | head -n 1)
+
+    if [[ -z "$EXTRACTED_IG_DIR" || ! -d "$EXTRACTED_IG_DIR" ]]; then
+        error "Could not find extracted IG directory in ${BASE_INSTALL_DIR}"
+        return 1
+    fi
+
+    info "Found extracted IG directory: ${EXTRACTED_IG_DIR}"
+
+    # Create symlink to consistent location for easier management
+    local SYMLINK_PATH="${BASE_INSTALL_DIR}/identity-gateway"
+    if [[ -L "$SYMLINK_PATH" ]]; then
+        info "Removing existing symlink: $SYMLINK_PATH"
+        rm "$SYMLINK_PATH"
+    elif [[ -e "$SYMLINK_PATH" ]]; then
+        warning "Found existing directory (not symlink) at $SYMLINK_PATH - removing"
+        rm -rf "$SYMLINK_PATH"
+    fi
+
+    info "Creating symlink: $SYMLINK_PATH -> $EXTRACTED_IG_DIR"
+    ln -s "$EXTRACTED_IG_DIR" "$SYMLINK_PATH"
+
+    # Use symlink path for consistency
+    IG_DIR="$SYMLINK_PATH"
+    info "Using IG installation directory: ${IG_DIR} (symlink to ${EXTRACTED_IG_DIR})"
+
     # Verify extraction
     if [[ ! -x "${IG_DIR}/bin/start.sh" ]]; then
-        error "IG extraction incomplete - start.sh not found"
+        error "IG extraction incomplete - start.sh not found at ${IG_DIR}/bin/start.sh"
         return 1
     fi
     
@@ -343,6 +411,45 @@ function install_ig() {
     success "IG installed to: $IG_DIR"
     
     INSTALLATION_STATE="IG_INSTALLED"
+}
+
+# -----------------------------------------------------------------------------
+# Function: replace_placeholders
+# Description: Replace placeholders in configuration files with actual values
+# -----------------------------------------------------------------------------
+function replace_placeholders() {
+    local file="$1"
+    info "Replacing placeholders in $(basename "$file")"
+    
+    # Check if file exists and is writable
+    if [[ ! -f "$file" ]]; then
+        error "File not found: $file"
+        return 1
+    fi
+    
+    if [[ ! -w "$file" ]]; then
+        error "File not writable: $file"
+        return 1
+    fi
+    
+    # Replace IG-specific placeholders
+    sed -i "s|{{IG_KEY_DIR}}|${IG_KEY_DIR:-}|g" "$file" || { error "Failed to replace IG_KEY_DIR in $file"; return 1; }
+    sed -i "s|{{IG_KEYSTORE_FILE}}|${IG_KEYSTORE_FILE:-}|g" "$file" || { error "Failed to replace IG_KEYSTORE_FILE in $file"; return 1; }
+    sed -i "s|\"{{IG_HTTP_PORT}}\"|${IG_HTTP_PORT:-7080}|g" "$file" || { error "Failed to replace quoted IG_HTTP_PORT in $file"; return 1; }
+    sed -i "s|\"{{IG_HTTPS_PORT}}\"|${IG_HTTPS_PORT:-9443}|g" "$file" || { error "Failed to replace quoted IG_HTTPS_PORT in $file"; return 1; }
+    sed -i "s|{{IG_HTTP_PORT}}|${IG_HTTP_PORT:-7080}|g" "$file" || { error "Failed to replace IG_HTTP_PORT in $file"; return 1; }
+    sed -i "s|{{IG_HTTPS_PORT}}|${IG_HTTPS_PORT:-9443}|g" "$file" || { error "Failed to replace IG_HTTPS_PORT in $file"; return 1; }
+    
+    # Replace hostname placeholders
+    sed -i "s|{{AM_HOSTNAME}}|${AM_HOSTNAME:-am.example.com}|g" "$file" || { error "Failed to replace AM_HOSTNAME in $file"; return 1; }
+    sed -i "s|{{IDM_HOSTNAME}}|${IDM_HOSTNAME:-openidm.example.com}|g" "$file" || { error "Failed to replace IDM_HOSTNAME in $file"; return 1; }
+    sed -i "s|{{PLATFORM_HOSTNAME}}|${PLATFORM_HOSTNAME:-platform.example.com}|g" "$file" || { error "Failed to replace PLATFORM_HOSTNAME in $file"; return 1; }
+    
+    # Replace port placeholders
+    sed -i "s|{{TOMCAT_HTTP_PORT}}|${TOMCAT_HTTP_PORT:-8081}|g" "$file" || { error "Failed to replace TOMCAT_HTTP_PORT in $file"; return 1; }
+    sed -i "s|{{IDM_HTTP_PORT}}|${BOOT_PORT_HTTP:-8080}|g" "$file" || { error "Failed to replace IDM_HTTP_PORT in $file"; return 1; }
+    
+    success "Placeholders replaced in $(basename "$file")"
 }
 
 # -----------------------------------------------------------------------------
@@ -389,6 +496,11 @@ function copy_ig_files() {
         if cp "$src_dir/admin.json" "$IG_CONFIG/"; then
             files_copied=$((files_copied + 1))
             success "Admin config deployed"
+            
+            # Replace placeholders in admin.json
+            if [[ -f "${IG_CONFIG}/admin.json" ]]; then
+                replace_placeholders "${IG_CONFIG}/admin.json"
+            fi
         else
             error "Failed to copy admin.json"
         fi
@@ -425,6 +537,11 @@ function copy_ig_files() {
             if cp "$file" "$IG_ROUTES/"; then
                 success "Route deployed: $route_name"
                 route_count=$((route_count + 1))
+                
+                # Replace placeholders in route files
+                if [[ -f "${IG_ROUTES}/${route_name}" ]]; then
+                    replace_placeholders "${IG_ROUTES}/${route_name}"
+                fi
             else
                 error "Failed to copy route: $route_name"
             fi
@@ -479,7 +596,7 @@ function start_ig() {
     info "IG starting with PID: $ig_pid"
     
     # Monitor startup
-    local max_wait=60
+    local max_wait=30
     local count=0
     local started=false
     
@@ -492,16 +609,16 @@ function start_ig() {
             return 1
         fi
         
-        # Check HTTP endpoint
-        if curl -s -o /dev/null "http://$IG_HOSTNAME:$IG_HTTP_PORT/openig/ping" 2>/dev/null; then
+        # Check both HTTP and HTTPS ports (IG might bind HTTP first)
+        if netstat -tuln 2>/dev/null | grep -q ":${IG_HTTP_PORT} " || netstat -tuln 2>/dev/null | grep -q ":${IG_HTTPS_PORT} "; then
             started=true
             break
         fi
         
-        sleep 2
-        ((count+=2))
-        
-        if [[ $((count % 10)) -eq 0 ]]; then
+        sleep 1
+        ((count+=1))
+
+        if [[ $((count % 5)) -eq 0 ]]; then
             info "Waiting for IG to start... ($count/$max_wait seconds)"
         fi
     done
@@ -653,7 +770,7 @@ function show_ready() {
 # -----------------------------------------------------------------------------
 function main() {
     info "===== Starting PingGateway Installation ====="
-    info "IG Version: $IG_VERSION"
+    info "IG ZIP: $(basename "$IG_ZIP")"
     info "Installation time: $(date)"
     echo
     

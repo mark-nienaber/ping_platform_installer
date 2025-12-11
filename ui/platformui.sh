@@ -18,6 +18,16 @@ function success() { echo -e "[$(date '+%H:%M:%S')] \033[1;32m[✔]\033[0m     $
 function warning() { echo -e "[$(date '+%H:%M:%S')] \033[1;33m[⚠]\033[0m     $*"; }
 function error()   { echo -e "[$(date '+%H:%M:%S')] \033[1;31m[✖]\033[0m     $*"; }
 
+# ==========================
+# Dynamic file detection
+# ==========================
+UI_ZIP=$(find "${UI_SOFTWARE_DIR}" -name "PlatformUI*.zip" -type f | head -n 1)
+if [[ -z "$UI_ZIP" || ! -f "$UI_ZIP" ]]; then
+    error "No PlatformUI*.zip file found in ${UI_SOFTWARE_DIR}"
+    exit 1
+fi
+info "Using UI ZIP file: $UI_ZIP"
+
 # Installation tracking
 BACKUP_DIR=""
 INSTALLATION_STATE=""
@@ -45,7 +55,7 @@ function validate_prerequisites() {
     # Check UI ZIP file
     if [[ ! -f "$UI_ZIP" ]]; then
         error "UI ZIP file not found: $UI_ZIP"
-        error "Download PlatformUI-${UI_VERSION}.zip from Ping downloads"
+        error "Download a PlatformUI*.zip file from Ping downloads and place it in ${UI_SOFTWARE_DIR}/"
         return 1
     fi
     
@@ -388,7 +398,7 @@ function generate_checksums() {
     {
         echo "# Platform UI Checksums"
         echo "# Generated: $(date)"
-        echo "# Installation: $UI_VERSION"
+        echo "# Installation: $(basename "$UI_ZIP")"
         echo ""
         
         # Generate checksums for all UI files
@@ -473,7 +483,7 @@ function show_access_info() {
 # -----------------------------------------------------------------------------
 function main() {
     info "===== Starting Platform UI Installation ====="
-    info "UI Version: $UI_VERSION"
+    info "UI ZIP: $(basename "$UI_ZIP")"
     info "Installation time: $(date)"
     echo
     

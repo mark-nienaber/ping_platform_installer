@@ -18,6 +18,23 @@ function success() { echo -e "[$(date '+%H:%M:%S')] \033[1;32m[✔]\033[0m     $
 function warning() { echo -e "[$(date '+%H:%M:%S')] \033[1;33m[⚠]\033[0m     $*"; }
 function error()   { echo -e "[$(date '+%H:%M:%S')] \033[1;31m[✖]\033[0m     $*"; }
 
+# ==========================
+# Dynamic file detection
+# ==========================
+AM_WAR=$(find "${AM_SOFTWARE_DIR}" -name "AM*.war" -type f | head -n 1)
+if [[ -z "$AM_WAR" || ! -f "$AM_WAR" ]]; then
+    error "No AM*.war file found in ${AM_SOFTWARE_DIR}"
+    exit 1
+fi
+info "Using AM WAR file: $AM_WAR"
+
+AMSTER_ZIP=$(find "${AMSTER_SOFTWARE_DIR}" -name "Amster-*.zip" -type f | head -n 1)
+if [[ -z "$AMSTER_ZIP" || ! -f "$AMSTER_ZIP" ]]; then
+    error "No Amster-*.zip file found in ${AMSTER_SOFTWARE_DIR}"
+    exit 1
+fi
+info "Using Amster ZIP file: $AMSTER_ZIP"
+
 # Track installation state
 INSTALLED_COMPONENTS=()
 AMSTER_OUTPUT_LOG="/tmp/amster-output-$$.log"
@@ -180,6 +197,26 @@ function clear_am() {
 
     info "Deploying new AM WAR..."
     cp "${AM_WAR}" "${TOMCAT_WEBAPPS_DIR}/${AM_CONTEXT}.war" && success "New AM WAR copied to webapps." || error "Failed to copy AM WAR"
+
+    # Verify file copy completed successfully by comparing file sizes
+    info "Verifying WAR file copy completed successfully..."
+    local source_size=$(stat -f%z "${AM_WAR}" 2>/dev/null || stat -c%s "${AM_WAR}" 2>/dev/null)
+    local dest_size=$(stat -f%z "${TOMCAT_WEBAPPS_DIR}/${AM_CONTEXT}.war" 2>/dev/null || stat -c%s "${TOMCAT_WEBAPPS_DIR}/${AM_CONTEXT}.war" 2>/dev/null)
+    
+    local retry_count=0
+    while [[ "$source_size" != "$dest_size" && $retry_count -lt 30 ]]; do
+        info "WAR file copy in progress... source: ${source_size} bytes, dest: ${dest_size} bytes (attempt $((retry_count + 1))/30)"
+        sleep 2
+        dest_size=$(stat -f%z "${TOMCAT_WEBAPPS_DIR}/${AM_CONTEXT}.war" 2>/dev/null || stat -c%s "${TOMCAT_WEBAPPS_DIR}/${AM_CONTEXT}.war" 2>/dev/null)
+        ((retry_count++))
+    done
+    
+    if [[ "$source_size" == "$dest_size" ]]; then
+        success "WAR file copy verified - file sizes match (${source_size} bytes)"
+    else
+        error "WAR file copy verification failed - source: ${source_size} bytes, dest: ${dest_size} bytes"
+        return 1
+    fi
 
     info "Waiting for AM to deploy..."
     sleep 20
@@ -440,7 +477,8 @@ EOF
 # -----------------------------------------------------------------------------
 function main() {
     info "===== Starting AM Installation ====="
-    info "AM Version: $AM_VERSION"
+    info "AM WAR: $(basename "$AM_WAR")"
+    info "Amster ZIP: $(basename "$AMSTER_ZIP")"
     info "Installation time: $(date)"
     echo
 
