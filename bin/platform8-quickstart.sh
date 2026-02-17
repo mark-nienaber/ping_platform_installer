@@ -58,6 +58,8 @@ function show_menu() {
     echo "Development:"
     echo "  19) Enable Debug Logging"
     echo "  20) Create Development Realm"
+    echo "  21) Start IG Sample Application"
+    echo "  22) Stop IG Sample Application"
     echo
     echo "  0) Exit"
     echo
@@ -102,15 +104,16 @@ function install_component() {
     echo "  3) Identity Management (IDM)"
     echo "  4) PingGateway (IG)"
     echo "  5) Platform UI"
+    echo "  6) PingAuthorize (PAZ)"
     echo
-    read -p "Enter choice (1-5): " choice
-    
+    read -p "Enter choice (1-6): " choice
+
     case $choice in
-        1) 
+        1)
             bash "$DS_SCRIPT"
             read -p "Press Enter to continue..."
             ;;
-        2) 
+        2)
             read -p "Install AM with FBC (1) or DS-based config (2)? " am_type
             if [[ "$am_type" == "1" ]]; then
                 bash "$AM_FBC_SCRIPT"
@@ -119,19 +122,23 @@ function install_component() {
             fi
             read -p "Press Enter to continue..."
             ;;
-        3) 
+        3)
             bash "$IDM_SCRIPT"
             read -p "Press Enter to continue..."
             ;;
-        4) 
+        4)
             bash "$IG_SCRIPT"
             read -p "Press Enter to continue..."
             ;;
-        5) 
+        5)
             bash "$UI_SCRIPT"
             read -p "Press Enter to continue..."
             ;;
-        *) 
+        6)
+            bash "$PAZ_SCRIPT"
+            read -p "Press Enter to continue..."
+            ;;
+        *)
             error "Invalid choice"
             sleep 2
             ;;
@@ -364,6 +371,85 @@ function enable_debug_logging() {
     read -p "Press Enter to continue..."
 }
 
+function start_ig_sample_app() {
+    info "Starting PingGateway Sample Application..."
+
+    # Dynamically detect the sample app JAR
+    local sample_jar
+    sample_jar=$(find "${IG_SOFTWARE_DIR}" -name "PingGateway-sample-application*.jar" -type f | head -n 1)
+    if [[ -z "$sample_jar" || ! -f "$sample_jar" ]]; then
+        error "No PingGateway-sample-application*.jar found in ${IG_SOFTWARE_DIR}"
+        read -p "Press Enter to continue..."
+        return
+    fi
+    info "Using: $(basename "$sample_jar")"
+
+    # Check if already running
+    if pgrep -f "PingGateway-sample-application" >/dev/null 2>&1; then
+        warning "IG Sample Application is already running"
+        local pid=$(pgrep -f "PingGateway-sample-application")
+        info "PID: $pid"
+        read -p "Press Enter to continue..."
+        return
+    fi
+
+    # Check port availability
+    for port in "$IG_SAMPLE_APP_HTTP_PORT" "$IG_SAMPLE_APP_HTTPS_PORT"; do
+        if netstat -tuln 2>/dev/null | grep -q ":$port "; then
+            error "Port $port is already in use"
+            read -p "Press Enter to continue..."
+            return
+        fi
+    done
+
+    nohup java -jar "$sample_jar" \
+        --http "$IG_SAMPLE_APP_HTTP_PORT" \
+        --https "$IG_SAMPLE_APP_HTTPS_PORT" \
+        > /var/log/platform8/ig-sample-app.log 2>&1 &
+
+    local pid=$!
+    sleep 3
+
+    if kill -0 "$pid" 2>/dev/null; then
+        success "IG Sample Application started (PID: $pid)"
+        info "HTTP:  http://localhost:${IG_SAMPLE_APP_HTTP_PORT}"
+        info "HTTPS: https://localhost:${IG_SAMPLE_APP_HTTPS_PORT}"
+        info "Log:   /var/log/platform8/ig-sample-app.log"
+    else
+        error "IG Sample Application failed to start. Check /var/log/platform8/ig-sample-app.log"
+    fi
+
+    read -p "Press Enter to continue..."
+}
+
+function stop_ig_sample_app() {
+    info "Stopping PingGateway Sample Application..."
+
+    local pids=$(pgrep -f "PingGateway-sample-application" 2>/dev/null || true)
+    if [[ -z "$pids" ]]; then
+        warning "IG Sample Application is not running"
+        read -p "Press Enter to continue..."
+        return
+    fi
+
+    for pid in $pids; do
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+
+    sleep 3
+
+    pids=$(pgrep -f "PingGateway-sample-application" 2>/dev/null || true)
+    if [[ -n "$pids" ]]; then
+        warning "Force killing remaining processes..."
+        for pid in $pids; do
+            kill -9 "$pid" 2>/dev/null || true
+        done
+    fi
+
+    success "IG Sample Application stopped"
+    read -p "Press Enter to continue..."
+}
+
 function create_dev_realm() {
     info "Creating development realm..."
     read -p "Realm name (default: development): " realm_name
@@ -391,7 +477,7 @@ EOF
 # -----------------------------------------------------------------------------
 while true; do
     show_menu
-    read -p "Enter your choice (0-20): " choice
+    read -p "Enter your choice (0-22): " choice
     echo
     
     case $choice in
@@ -437,6 +523,8 @@ while true; do
         18) warning "User export/import not implemented"; read -p "Press Enter to continue..." ;;
         19) enable_debug_logging ;;
         20) create_dev_realm ;;
+        21) start_ig_sample_app ;;
+        22) stop_ig_sample_app ;;
         *)
             error "Invalid choice"
             sleep 2

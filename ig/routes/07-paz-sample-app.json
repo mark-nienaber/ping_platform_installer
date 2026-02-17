@@ -1,0 +1,47 @@
+{
+  "name": "paz-sample-app",
+  "baseURI": "http://{{APP_HOSTNAME}}:{{IG_SAMPLE_APP_HTTP_PORT}}",
+  "condition": "${find(request.uri.path, '(?:^/pazsampleapp)')}",
+  "handler": {
+    "type": "Chain",
+    "config": {
+      "filters": [
+        {
+          "comment": "Rewrite /pazsampleapp to /home for the backend",
+          "type": "ScriptableFilter",
+          "config": {
+            "type": "application/x-groovy",
+            "source": [
+              "def path = request.uri.path",
+              "if (path.startsWith('/pazsampleapp')) {",
+              "    request.uri.path = path.replaceFirst('/pazsampleapp', '/home')",
+              "}",
+              "return next.handle(context, request)"
+            ]
+          }
+        },
+        {
+          "comment": "Call PingAuthorize PDP API for policy decision",
+          "type": "ScriptableFilter",
+          "config": {
+            "type": "application/x-groovy",
+            "file": "PazSidebandFilter.groovy",
+            "args": {
+              "pazBaseUrl": "https://{{PAZ_HOSTNAME}}:{{PAZ_HTTPS_PORT}}"
+            },
+            "clientHandler": "TrustAllClientHandler"
+          }
+        },
+        {
+          "comment": "Always redirect to IG rather than sample app",
+          "type": "LocationHeaderFilter",
+          "config": {
+            "baseURI": "https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}/"
+          }
+        }
+      ],
+      "capture": "all",
+      "handler": "ReverseProxyHandler"
+    }
+  }
+}

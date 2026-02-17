@@ -1,6 +1,16 @@
 {
     "heap": [
         {
+            "name": "TrustAllClientHandler",
+            "type": "ClientHandler",
+            "config": {
+                "trustManager": {
+                    "type": "TrustAllManager"
+                },
+                "hostnameVerifier": "ALLOW_ALL"
+            }
+        },
+        {
             "name": "capture",
             "type": "CaptureDecorator",
             "config": {

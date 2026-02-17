@@ -55,9 +55,13 @@ function cleanup_on_failure() {
                     warning "Rolling back IDM installation..."
                     rollback_idm 
                     ;;
-                "IG_INSTALLED") 
+                "IG_INSTALLED")
                     warning "Rolling back IG installation..."
-                    rollback_ig 
+                    rollback_ig
+                    ;;
+                "PAZ_INSTALLED")
+                    warning "Rolling back PAZ installation..."
+                    rollback_paz
                     ;;
                 "UI_INSTALLED")
                     warning "Rolling back UI installation..."
@@ -127,6 +131,21 @@ function rollback_idm() {
 function rollback_ig() {
     shutdown_ig
     rm -rf "$IG_DIR" "$IG_CFG_DIR"
+}
+
+function rollback_paz() {
+    # Stop PAZ processes
+    if [[ -x "${PAZ_DIR:-}/bin/stop-server" ]]; then
+        "${PAZ_DIR}/bin/stop-server" --quiet 2>/dev/null || true
+    fi
+    if [[ -x "${PAP_DIR:-}/bin/stop-server" ]]; then
+        "${PAP_DIR}/bin/stop-server" --quiet 2>/dev/null || true
+    fi
+    local paz_pids=$(pgrep -f "pingauthorize|PingAuthorize" 2>/dev/null || true)
+    if [[ -n "$paz_pids" ]]; then
+        kill -9 $paz_pids 2>/dev/null || true
+    fi
+    rm -rf "${PAZ_DIR:-}" "${PAP_DIR:-}"
 }
 
 function rollback_ui() {
@@ -266,7 +285,8 @@ function validate_config() {
     fi
     
     # Validate hostnames
-    for hostname in "$AM_HOSTNAME" "$IDM_HOSTNAME" "$IG_HOSTNAME" "$PLATFORM_HOSTNAME"; do
+    for hostname in "$AM_HOSTNAME" "$IDM_HOSTNAME" "$IG_HOSTNAME" "$PLATFORM_HOSTNAME" "$APP_HOSTNAME" "${PAZ_HOSTNAME:-}" "${PAP_HOSTNAME:-}"; do
+        [[ -z "$hostname" ]] && continue
         if ! getent hosts "$hostname" &>/dev/null && ! grep -q "$hostname" /etc/hosts; then
             warning "Hostname $hostname is not resolvable. Adding to /etc/hosts..."
             echo "127.0.0.1 $hostname" | sudo tee -a /etc/hosts >/dev/null
@@ -682,6 +702,25 @@ function configure_am_via_rest() {
     fi
 }
 
+function configure_paz() {
+    info "Configuring PingAuthorize (PAZ)"
+
+    # Check if PAZ software is available
+    if [[ ! -d "${PAZ_SOFTWARE_DIR:-}" ]] || [[ -z "$(find "${PAZ_SOFTWARE_DIR}" -name 'PingAuthorize-*.zip' -type f 2>/dev/null | head -n 1)" ]]; then
+        warning "PingAuthorize software not found in ${PAZ_SOFTWARE_DIR:-software/paz} - skipping PAZ installation"
+        info "To install PAZ later, place the software in ${PAZ_SOFTWARE_DIR:-software/paz} and run: bash ${PAZ_SCRIPT:-./paz/paz.sh}"
+        return 0
+    fi
+
+    if bash "$PAZ_SCRIPT"; then
+        save_state "PAZ_INSTALLED"
+        success "PingAuthorize configuration completed"
+    else
+        warning "PingAuthorize configuration failed - continuing with remaining steps"
+        info "PAZ can be installed later by running: bash ${PAZ_SCRIPT}"
+    fi
+}
+
 function configure_ui() {
     info "Configuring Platform UI"
     if bash "$UI_SCRIPT"; then
@@ -738,6 +777,20 @@ function show_final_status() {
     else
         error "IG: Not accessible on HTTPS port"
     fi
+
+    # PAZ Status
+    if [[ -d "${PAZ_DIR:-}" ]]; then
+        if curl -s -o /dev/null --insecure "https://${PAZ_HOSTNAME}:${PAZ_HTTPS_PORT}" 2>/dev/null; then
+            success "PAZ: Running"
+        else
+            warning "PAZ: Not accessible (may not be installed)"
+        fi
+        if curl -s -o /dev/null --insecure "https://${PAP_HOSTNAME}:${PAP_PORT}" 2>/dev/null; then
+            success "PAP: Running"
+        else
+            warning "PAP: Not accessible (may not be installed)"
+        fi
+    fi
     
     echo
     info "Access URLs (via IG):"
@@ -747,6 +800,10 @@ function show_final_status() {
     info "AM Console: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/am/console"
     info "IDM Admin: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/admin"
     info "IG Front Page: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT"
+    if [[ -d "${PAZ_DIR:-}" ]]; then
+        info "PAZ Console: https://$PAZ_HOSTNAME:$PAZ_HTTPS_PORT/console/login"
+        info "PAP Editor: https://$PAP_HOSTNAME:$PAP_PORT"
+    fi
     echo
     info "Installation log: $LOG_FILE"
     echo
@@ -839,9 +896,14 @@ configure_ig
 success "✅ Step 7 complete: IG deployed"
 echo
 
-info "────────── 🖥️ STEP 8: Deploy UI ──────────"
+info "────────── 🛡️ STEP 8: Deploy PingAuthorize (PAZ) ──────────"
+configure_paz
+success "✅ Step 8 complete: PAZ deployed"
+echo
+
+info "────────── 🖥️ STEP 9: Deploy UI ──────────"
 configure_ui
-success "✅ Step 8 complete: UI deployed"
+success "✅ Step 9 complete: UI deployed"
 echo
 
 # Clean up state file on success

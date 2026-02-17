@@ -1,0 +1,43 @@
+{
+  "name": "sample-app",
+  "baseURI": "http://{{APP_HOSTNAME}}:{{IG_SAMPLE_APP_HTTP_PORT}}",
+  "condition": "${find(request.uri.path, '(?:^/sampleapp)|(?:^/login)|(?:^/profile)|(?:^/css)')}",
+  "handler": {
+    "type": "Chain",
+    "config": {
+      "filters": [
+        {
+          "comment": "Rewrite /sampleapp to /home for the backend",
+          "type": "ScriptableFilter",
+          "config": {
+            "type": "application/x-groovy",
+            "source": [
+              "def path = request.uri.path",
+              "if (path.startsWith('/sampleapp')) {",
+              "    request.uri.path = path.replaceFirst('/sampleapp', '/home')",
+              "}",
+              "return next.handle(context, request)"
+            ]
+          }
+        },
+        {
+          "comment": "Call risk API and add riskScore as a header to the backend request",
+          "type": "ScriptableFilter",
+          "config": {
+            "type": "application/x-groovy",
+            "file": "RiskScoreFilter.groovy"
+          }
+        },
+        {
+          "comment": "Always redirect to IG rather than sample app",
+          "type": "LocationHeaderFilter",
+          "config": {
+            "baseURI": "https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}/"
+          }
+        }
+      ],
+      "capture": "all",
+      "handler": "ReverseProxyHandler"
+    }
+  }
+}

@@ -1,0 +1,533 @@
+#!/bin/bash
+set -euo pipefail
+
+################################################################################
+# Script Name: paz.sh
+# Description: PingAuthorize Server and Policy Editor installation script
+#              Integrated with platform installer via platformconfig.env
+################################################################################
+
+# -----------------------------------------------------------------------------
+# Load central configuration
+# -----------------------------------------------------------------------------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+
+# Source platformconfig.env (try from project root, then from current dir)
+if [[ -f "${PROJECT_DIR}/platformconfig.env" ]]; then
+    source "${PROJECT_DIR}/platformconfig.env"
+elif [[ -f "./platformconfig.env" ]]; then
+    source "./platformconfig.env"
+else
+    echo "ERROR: platformconfig.env not found. Run from project root directory."
+    exit 1
+fi
+
+# Use centralized variables from platformconfig.env (with fallback defaults)
+PAZ_DIR="${PAZ_DIR:-${BASE_INSTALL_DIR}/pingauthorize}"
+PAP_DIR="${PAP_DIR:-${BASE_INSTALL_DIR}/pingauthorize-pap}"
+SOFTWARE_DIR="${PAZ_SOFTWARE_DIR:-${PROJECT_DIR}/software/paz}"
+LICENSE_FILE="${PAZ_LICENSE_FILE:-${SOFTWARE_DIR}/PingAuthorize.lic}"
+PAZ_HOSTNAME="${PAZ_HOSTNAME:-paz.example.com}"
+PAP_HOSTNAME="${PAP_HOSTNAME:-pap.example.com}"
+PAZ_HTTPS_PORT="${PAZ_HTTPS_PORT:-7443}"
+PAZ_LDAP_PORT="${PAZ_LDAP_PORT:-7389}"
+PAZ_LDAPS_PORT="${PAZ_LDAPS_PORT:-7636}"
+PAP_PORT="${PAP_PORT:-8445}"
+PAP_ADMIN_PORT="${PAP_ADMIN_PORT:-8446}"
+ROOT_USER_DN="${PAZ_ROOT_USER_DN:-cn=Directory Manager}"
+ROOT_USER_PASSWORD="${PAZ_ROOT_USER_PASSWORD:-${DS_ADMIN_PASSWORD:-password}}"
+PAP_ADMIN_USERNAME="${PAP_ADMIN_USERNAME:-admin}"
+PAP_ADMIN_PASSWORD="${PAP_ADMIN_PASSWORD:-password123}"
+DECISION_POINT_SHARED_SECRET="${PAZ_DECISION_POINT_SHARED_SECRET:-pingauthorize}"
+
+# -----------------------------------------------------------------------------
+# Logging functions
+# -----------------------------------------------------------------------------
+function info()    { echo -e "[$(date '+%H:%M:%S')] \033[1;34m[INFO]\033[0m  $*"; }
+function success() { echo -e "[$(date '+%H:%M:%S')] \033[1;32m[OK]\033[0m    $*"; }
+function warning() { echo -e "[$(date '+%H:%M:%S')] \033[1;33m[WARN]\033[0m  $*"; }
+function error()   { echo -e "[$(date '+%H:%M:%S')] \033[1;31m[ERROR]\033[0m $*"; }
+
+# -----------------------------------------------------------------------------
+# Dynamic file detection
+# -----------------------------------------------------------------------------
+function detect_software_files() {
+    info "Detecting software files in ${SOFTWARE_DIR}..."
+
+    # Detect PingAuthorize Server ZIP
+    PAZ_ZIP=$(find "${SOFTWARE_DIR}" -name "PingAuthorize-*.zip" -type f ! -name "*PAP*" | head -n 1)
+    if [[ -z "$PAZ_ZIP" || ! -f "$PAZ_ZIP" ]]; then
+        error "No PingAuthorize Server ZIP found in ${SOFTWARE_DIR}"
+        error "Expected: PingAuthorize-<version>.zip"
+        return 1
+    fi
+    info "Found PingAuthorize Server: $(basename "$PAZ_ZIP")"
+
+    # Detect PingAuthorize Policy Editor ZIP
+    PAP_ZIP=$(find "${SOFTWARE_DIR}" -name "PingAuthorize-PAP*.zip" -type f | head -n 1)
+    if [[ -z "$PAP_ZIP" || ! -f "$PAP_ZIP" ]]; then
+        error "No PingAuthorize Policy Editor ZIP found in ${SOFTWARE_DIR}"
+        error "Expected: PingAuthorize-PAP-<version>.zip"
+        return 1
+    fi
+    info "Found Policy Editor: $(basename "$PAP_ZIP")"
+
+    # Check license file
+    if [[ ! -f "$LICENSE_FILE" ]]; then
+        error "License file not found: $LICENSE_FILE"
+        return 1
+    fi
+    info "Found license file: $(basename "$LICENSE_FILE")"
+
+    success "All software files detected"
+}
+
+# -----------------------------------------------------------------------------
+# Pre-installation validation
+# -----------------------------------------------------------------------------
+function validate_prerequisites() {
+    info "Validating prerequisites..."
+
+    # Check Java
+    if ! command -v java &>/dev/null; then
+        error "Java not found. Please install Java 11 or higher."
+        return 1
+    fi
+
+    local java_version=$(java -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1)
+    if [[ "$java_version" -lt 11 ]]; then
+        error "Java 11 or higher required (found: Java $java_version)"
+        return 1
+    fi
+    info "Java version: $java_version"
+
+    # Check if ports are available
+    local ports=("$PAZ_HTTPS_PORT" "$PAZ_LDAP_PORT" "$PAZ_LDAPS_PORT" "$PAP_PORT" "$PAP_ADMIN_PORT")
+    local ports_in_use=()
+
+    for port in "${ports[@]}"; do
+        if netstat -tuln 2>/dev/null | grep -q ":$port " || \
+           lsof -i ":$port" &>/dev/null; then
+            ports_in_use+=("$port")
+        fi
+    done
+
+    if [[ ${#ports_in_use[@]} -gt 0 ]]; then
+        warning "The following ports are in use: ${ports_in_use[*]}"
+        warning "Installation will continue but may fail if ports conflict"
+    fi
+
+    # Check disk space
+    local available_space=$(df -k "$BASE_INSTALL_DIR" 2>/dev/null | awk 'NR==2 {print $4}' || echo "0")
+    if [[ "$available_space" -lt 2097152 ]]; then  # 2GB in KB
+        warning "Less than 2GB available in $BASE_INSTALL_DIR"
+    fi
+
+    # Verify PAZ hostnames in /etc/hosts
+    for hostname in "$PAZ_HOSTNAME" "$PAP_HOSTNAME"; do
+        if ! getent hosts "$hostname" &>/dev/null && ! grep -q "$hostname" /etc/hosts 2>/dev/null; then
+            warning "Hostname $hostname is not resolvable. Adding to /etc/hosts..."
+            echo "127.0.0.1 $hostname" | sudo tee -a /etc/hosts >/dev/null
+        fi
+    done
+
+    success "Prerequisites validated"
+}
+
+# -----------------------------------------------------------------------------
+# Stop running processes
+# -----------------------------------------------------------------------------
+function stop_paz_processes() {
+    info "Stopping any running PingAuthorize processes..."
+
+    # Stop PingAuthorize Server
+    if [[ -x "${PAZ_DIR}/bin/stop-server" ]]; then
+        info "Stopping PingAuthorize Server..."
+        "${PAZ_DIR}/bin/stop-server" --quiet 2>/dev/null || true
+        sleep 2
+    fi
+
+    # Stop Policy Editor
+    if [[ -x "${PAP_DIR}/bin/stop-server" ]]; then
+        info "Stopping Policy Editor..."
+        "${PAP_DIR}/bin/stop-server" --quiet 2>/dev/null || true
+        sleep 2
+    fi
+
+    # Kill any remaining processes
+    local paz_pids=$(pgrep -f "pingauthorize|PingAuthorize" 2>/dev/null || true)
+    if [[ -n "$paz_pids" ]]; then
+        warning "Found running processes: $paz_pids - terminating..."
+        for pid in $paz_pids; do
+            kill -TERM "$pid" 2>/dev/null || true
+        done
+        sleep 3
+
+        # Force kill if still running
+        paz_pids=$(pgrep -f "pingauthorize|PingAuthorize" 2>/dev/null || true)
+        if [[ -n "$paz_pids" ]]; then
+            for pid in $paz_pids; do
+                kill -9 "$pid" 2>/dev/null || true
+            done
+        fi
+    fi
+
+    success "Processes stopped"
+}
+
+# -----------------------------------------------------------------------------
+# Clean previous installation
+# -----------------------------------------------------------------------------
+function clean_installation() {
+    info "Cleaning previous installation..."
+
+    stop_paz_processes
+
+    if [[ -d "$PAZ_DIR" ]]; then
+        info "Removing PingAuthorize Server directory: $PAZ_DIR"
+        rm -rf "$PAZ_DIR"
+    fi
+
+    if [[ -d "$PAP_DIR" ]]; then
+        info "Removing Policy Editor directory: $PAP_DIR"
+        rm -rf "$PAP_DIR"
+    fi
+
+    success "Previous installation cleaned"
+}
+
+# -----------------------------------------------------------------------------
+# Install PingAuthorize Server (PAS)
+# -----------------------------------------------------------------------------
+function install_pingauthorize_server() {
+    info "Installing PingAuthorize Server..."
+
+    # Create installation directory
+    mkdir -p "$PAZ_DIR"
+
+    # Extract software
+    info "Extracting PingAuthorize Server..."
+    if ! unzip -q "$PAZ_ZIP" -d "$PAZ_DIR"; then
+        error "Failed to extract PingAuthorize Server"
+        return 1
+    fi
+
+    # Find the extracted directory and move contents up if needed
+    local extracted_dir=$(find "$PAZ_DIR" -maxdepth 1 -type d -name "PingAuthorize*" | head -n 1)
+    if [[ -n "$extracted_dir" && "$extracted_dir" != "$PAZ_DIR" ]]; then
+        mv "$extracted_dir"/* "$PAZ_DIR"/ 2>/dev/null || true
+        mv "$extracted_dir"/.* "$PAZ_DIR"/ 2>/dev/null || true
+        rmdir "$extracted_dir" 2>/dev/null || true
+    fi
+
+    # Verify extraction
+    if [[ ! -f "${PAZ_DIR}/setup" ]]; then
+        error "PingAuthorize Server extraction incomplete - setup not found"
+        return 1
+    fi
+
+    # Make scripts executable
+    chmod +x "${PAZ_DIR}/setup" "${PAZ_DIR}/bin/"* 2>/dev/null || true
+
+    # Create password file
+    local password_file="/tmp/paz-root-password.txt"
+    echo -n "$ROOT_USER_PASSWORD" > "$password_file"
+    chmod 600 "$password_file"
+
+    # Run setup
+    info "Running PingAuthorize Server setup..."
+    cd "$PAZ_DIR"
+
+    if ./setup \
+        --cli \
+        --no-prompt \
+        --acceptLicense \
+        --licenseKeyFile "$LICENSE_FILE" \
+        --rootUserDN "$ROOT_USER_DN" \
+        --rootUserPasswordFile "$password_file" \
+        --ldapPort "$PAZ_LDAP_PORT" \
+        --ldapsPort "$PAZ_LDAPS_PORT" \
+        --httpsPort "$PAZ_HTTPS_PORT" \
+        --generateSelfSignedCertificate \
+        --instanceName "pingauthorize1" \
+        --location "Local" \
+        --allowWeakRootUserPassword 2>&1 | tee /tmp/paz-setup.log; then
+        success "PingAuthorize Server setup completed"
+    else
+        error "PingAuthorize Server setup failed - check /tmp/paz-setup.log"
+        rm -f "$password_file"
+        return 1
+    fi
+
+    rm -f "$password_file"
+
+    # Check if server is already running (setup may have started it)
+    if pgrep -f "pingauthorize.*${PAZ_DIR}" &>/dev/null || \
+       netstat -tuln 2>/dev/null | grep -q ":${PAZ_HTTPS_PORT} "; then
+        info "PingAuthorize Server is already running (started by setup)"
+    else
+        # Start the server
+        info "Starting PingAuthorize Server..."
+        if "${PAZ_DIR}/bin/start-server"; then
+            success "PingAuthorize Server started"
+        else
+            error "Failed to start PingAuthorize Server"
+            return 1
+        fi
+    fi
+
+    # Wait for server to be ready
+    info "Waiting for server to initialize..."
+    sleep 10
+
+    # Verify server is running
+    if "${PAZ_DIR}/bin/status" --bindDN "$ROOT_USER_DN" \
+        --bindPassword "$ROOT_USER_PASSWORD" \
+        --trustAll --no-prompt 2>&1 | grep -q -i "started\|running"; then
+        success "PingAuthorize Server is running"
+    else
+        warning "Server status check returned unexpected result"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Install PingAuthorize Policy Editor (PAP)
+# -----------------------------------------------------------------------------
+function install_policy_editor() {
+    info "Installing PingAuthorize Policy Editor..."
+
+    # Create installation directory
+    mkdir -p "$PAP_DIR"
+
+    # Extract software
+    info "Extracting Policy Editor..."
+    if ! unzip -q "$PAP_ZIP" -d "$PAP_DIR"; then
+        error "Failed to extract Policy Editor"
+        return 1
+    fi
+
+    # Find the extracted directory and move contents up if needed
+    local extracted_dir=$(find "$PAP_DIR" -maxdepth 1 -type d -name "PingAuthorize-PAP*" | head -n 1)
+    if [[ -n "$extracted_dir" && "$extracted_dir" != "$PAP_DIR" ]]; then
+        mv "$extracted_dir"/* "$PAP_DIR"/ 2>/dev/null || true
+        mv "$extracted_dir"/.* "$PAP_DIR"/ 2>/dev/null || true
+        rmdir "$extracted_dir" 2>/dev/null || true
+    fi
+
+    # Verify extraction
+    if [[ ! -f "${PAP_DIR}/bin/setup" ]]; then
+        error "Policy Editor extraction incomplete - bin/setup not found"
+        return 1
+    fi
+
+    # Make scripts executable
+    chmod +x "${PAP_DIR}/bin/"* 2>/dev/null || true
+
+    # Run setup in demo mode (no external DB needed)
+    info "Running Policy Editor setup in demo mode..."
+    cd "$PAP_DIR"
+
+    if ./bin/setup demo \
+        --adminUsername "$PAP_ADMIN_USERNAME" \
+        --generateSelfSignedCertificate \
+        --decisionPointSharedSecret "$DECISION_POINT_SHARED_SECRET" \
+        --hostname "$PAP_HOSTNAME" \
+        --port "$PAP_PORT" \
+        --adminPort "$PAP_ADMIN_PORT" \
+        --licenseKeyFile "$LICENSE_FILE" 2>&1 | tee /tmp/pap-setup.log; then
+        success "Policy Editor setup completed"
+    else
+        error "Policy Editor setup failed - check /tmp/pap-setup.log"
+        return 1
+    fi
+
+    # Check if Policy Editor is already running (setup may have started it)
+    if pgrep -f "pingauthorize.*${PAP_DIR}" &>/dev/null || \
+       netstat -tuln 2>/dev/null | grep -q ":${PAP_PORT} "; then
+        info "Policy Editor is already running (started by setup)"
+    else
+        # Start the Policy Editor
+        info "Starting Policy Editor..."
+        if "${PAP_DIR}/bin/start-server"; then
+            success "Policy Editor started"
+        else
+            error "Failed to start Policy Editor"
+            return 1
+        fi
+    fi
+
+    # Wait for server to be ready
+    info "Waiting for Policy Editor to initialize..."
+    sleep 10
+
+    # Check if port is listening
+    local max_wait=30
+    local count=0
+    while [[ $count -lt $max_wait ]]; do
+        if netstat -tuln 2>/dev/null | grep -q ":${PAP_PORT} " || \
+           lsof -i ":${PAP_PORT}" &>/dev/null 2>&1; then
+            success "Policy Editor is listening on port $PAP_PORT"
+            break
+        fi
+        sleep 1
+        ((count++))
+    done
+
+    if [[ $count -eq $max_wait ]]; then
+        warning "Policy Editor may not be fully started yet"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Configure PAS to use PAP (requires both to be running)
+# -----------------------------------------------------------------------------
+function configure_pas_to_use_pap() {
+    info "Configuring PingAuthorize Server to use Policy Editor..."
+
+    # This uses dsconfig to create a Policy External Server
+    # and configure the server to use external PDP mode
+
+    cd "$PAZ_DIR"
+
+    # Enable the Blind Trust trust manager provider
+    info "Enabling Blind Trust trust manager provider..."
+    if ./bin/dsconfig set-trust-manager-provider-prop \
+        --provider-name "Blind Trust" \
+        --set enabled:true \
+        --bindDN "$ROOT_USER_DN" \
+        --bindPassword "$ROOT_USER_PASSWORD" \
+        --trustAll \
+        --no-prompt 2>&1; then
+        success "Blind Trust trust manager provider enabled"
+    else
+        warning "Failed to enable Blind Trust (may already be enabled)"
+    fi
+
+    # Create Policy External Server pointing to PAP
+    info "Creating Policy External Server configuration..."
+    local external_server_created=false
+    if ./bin/dsconfig create-external-server \
+        --server-name "PolicyEditor" \
+        --type policy \
+        --set "base-url:https://${PAP_HOSTNAME}:${PAP_PORT}" \
+        --set "shared-secret:${DECISION_POINT_SHARED_SECRET}" \
+        --set "branch:Default Policies" \
+        --set "hostname-verification-method:allow-all" \
+        --set "trust-manager-provider:Blind Trust" \
+        --bindDN "$ROOT_USER_DN" \
+        --bindPassword "$ROOT_USER_PASSWORD" \
+        --trustAll \
+        --no-prompt 2>&1; then
+        success "Policy External Server created"
+        external_server_created=true
+    else
+        # Check if it already exists
+        if ./bin/dsconfig list-external-servers \
+            --bindDN "$ROOT_USER_DN" \
+            --bindPassword "$ROOT_USER_PASSWORD" \
+            --trustAll \
+            --no-prompt 2>&1 | grep -q "PolicyEditor"; then
+            info "Policy External Server 'PolicyEditor' already exists"
+            external_server_created=true
+        else
+            error "Failed to create Policy External Server"
+        fi
+    fi
+
+    # Configure Policy Decision Service to use external PDP mode (only if external server exists)
+    if [[ "$external_server_created" == "true" ]]; then
+        info "Configuring Policy Decision Service..."
+        if ./bin/dsconfig set-policy-decision-service-prop \
+            --set pdp-mode:external \
+            --set "policy-server:PolicyEditor" \
+            --set trust-framework-version:v2 \
+            --bindDN "$ROOT_USER_DN" \
+            --bindPassword "$ROOT_USER_PASSWORD" \
+            --trustAll \
+            --no-prompt 2>&1; then
+            success "Policy Decision Service configured"
+        else
+            warning "Policy Decision Service configuration may have failed"
+        fi
+    else
+        error "Skipping Policy Decision Service configuration - external server not available"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Display summary
+# -----------------------------------------------------------------------------
+function show_summary() {
+    echo
+    success "===== PingAuthorize Installation Complete ====="
+    echo
+    info "PingAuthorize Server (PAS):"
+    echo "  Console:    https://${PAZ_HOSTNAME}:${PAZ_HTTPS_PORT}/console/login"
+    echo "  LDAP:       ldap://${PAZ_HOSTNAME}:${PAZ_LDAP_PORT}"
+    echo "  LDAPS:      ldaps://${PAZ_HOSTNAME}:${PAZ_LDAPS_PORT}"
+    echo "  Directory:  ${PAZ_DIR}"
+    echo "  Root DN:    ${ROOT_USER_DN}"
+    echo
+    info "PingAuthorize Policy Editor (PAP):"
+    echo "  URL:        https://${PAP_HOSTNAME}:${PAP_PORT}"
+    echo "  Admin:      https://${PAP_HOSTNAME}:${PAP_ADMIN_PORT}"
+    echo "  Directory:  ${PAP_DIR}"
+    echo "  Username:   ${PAP_ADMIN_USERNAME}"
+    echo "  Password:   ${PAP_ADMIN_PASSWORD}"
+    echo
+    info "Shared Secret for Decision Point: ${DECISION_POINT_SHARED_SECRET}"
+    echo
+    info "Management Commands:"
+    echo "  Start PAS:  ${PAZ_DIR}/bin/start-server"
+    echo "  Stop PAS:   ${PAZ_DIR}/bin/stop-server"
+    echo "  PAS Status: ${PAZ_DIR}/bin/status"
+    echo "  Start PAP:  ${PAP_DIR}/bin/start-server"
+    echo "  Stop PAP:   ${PAP_DIR}/bin/stop-server"
+    echo
+    warning "IMPORTANT: Add hostnames to /etc/hosts:"
+    echo "  127.0.0.1 ${PAZ_HOSTNAME} ${PAP_HOSTNAME}"
+    echo
+    info "Next Steps:"
+    echo "  1. Add hostnames to /etc/hosts if not already done"
+    echo "  2. Access Policy Editor at https://${PAP_HOSTNAME}:${PAP_PORT}"
+    echo "  3. Create policies in the Policy Editor"
+    echo "  4. Deploy policies to PingAuthorize Server"
+    echo
+}
+
+# -----------------------------------------------------------------------------
+# Main execution
+# -----------------------------------------------------------------------------
+function main() {
+    info "===== PingAuthorize Installation Script ====="
+    info "Installation time: $(date)"
+    echo
+
+    # Change to project directory
+    cd "$PROJECT_DIR"
+
+    # Detect software files
+    detect_software_files
+
+    # Validate prerequisites
+    validate_prerequisites
+
+    # Clean previous installation
+    clean_installation
+
+    # Install PingAuthorize Server
+    install_pingauthorize_server
+
+    # Install Policy Editor
+    install_policy_editor
+
+    # Configure PAS to use PAP
+    configure_pas_to_use_pap
+
+    # Show summary
+    show_summary
+}
+
+# Execute main function
+main "$@"

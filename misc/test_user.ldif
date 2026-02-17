@@ -1,0 +1,14 @@
+# LDIF file to create a test user for password hash testing
+# Modify the values below as needed before importing
+
+dn: uid=hashtest,ou=people,ou=identities,dc=forgerock,dc=com
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: inetOrgPerson
+uid: hashtest
+cn: Hash Test User
+sn: TestUser
+givenName: Hash
+mail: hashtest@example.com
+userPassword: TestPassword123!

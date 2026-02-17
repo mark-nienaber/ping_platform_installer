@@ -153,7 +153,7 @@ function shutdown_ig() {
             local count=0
             while [[ $count -lt 10 ]] && kill -0 "$pid" 2>/dev/null; do
                 sleep 1
-                ((count++))
+                ((count++)) || true
             done
             
             if ! kill -0 "$pid" 2>/dev/null; then
@@ -448,7 +448,18 @@ function replace_placeholders() {
     # Replace port placeholders
     sed -i "s|{{TOMCAT_HTTP_PORT}}|${TOMCAT_HTTP_PORT:-8081}|g" "$file" || { error "Failed to replace TOMCAT_HTTP_PORT in $file"; return 1; }
     sed -i "s|{{IDM_HTTP_PORT}}|${BOOT_PORT_HTTP:-8080}|g" "$file" || { error "Failed to replace IDM_HTTP_PORT in $file"; return 1; }
-    
+
+    # Replace AM context placeholder
+    sed -i "s|{{AM_CONTEXT}}|${AM_CONTEXT:-am}|g" "$file" || { error "Failed to replace AM_CONTEXT in $file"; return 1; }
+
+    # Replace sample app placeholders
+    sed -i "s|{{APP_HOSTNAME}}|${APP_HOSTNAME:-app.example.com}|g" "$file" || { error "Failed to replace APP_HOSTNAME in $file"; return 1; }
+    sed -i "s|{{IG_SAMPLE_APP_HTTP_PORT}}|${IG_SAMPLE_APP_HTTP_PORT:-4001}|g" "$file" || { error "Failed to replace IG_SAMPLE_APP_HTTP_PORT in $file"; return 1; }
+
+    # Replace PingAuthorize placeholders
+    sed -i "s|{{PAZ_HOSTNAME}}|${PAZ_HOSTNAME:-paz.example.com}|g" "$file" || { error "Failed to replace PAZ_HOSTNAME in $file"; return 1; }
+    sed -i "s|{{PAZ_HTTPS_PORT}}|${PAZ_HTTPS_PORT:-7443}|g" "$file" || { error "Failed to replace PAZ_HTTPS_PORT in $file"; return 1; }
+
     success "Placeholders replaced in $(basename "$file")"
 }
 
@@ -521,6 +532,44 @@ function copy_ig_files() {
         warning "logback.xml not found: $src_dir/logback.xml"
     fi
     
+    # Copy Groovy scripts
+    local scripts_src="$src_dir/scripts/groovy"
+    local scripts_dest="${IG_CFG_DIR}/scripts/groovy"
+    info "Attempting to copy Groovy scripts from $scripts_src to $scripts_dest..."
+    if [[ -d "$scripts_src" ]]; then
+        mkdir -p "$scripts_dest"
+        local script_count=0
+        shopt -s nullglob
+        for script_file in "$scripts_src"/*.groovy; do
+            local script_name=$(basename "$script_file")
+            if cp "$script_file" "$scripts_dest/"; then
+                success "Groovy script deployed: $script_name"
+                script_count=$((script_count + 1))
+            else
+                error "Failed to copy Groovy script: $script_name"
+            fi
+        done
+        shopt -u nullglob
+        if [[ $script_count -gt 0 ]]; then
+            success "Deployed $script_count Groovy scripts"
+        fi
+    else
+        warning "No Groovy scripts directory found: $scripts_src"
+    fi
+
+    # Deploy env.sh for IG agent secrets
+    local env_src="$src_dir/env.sh"
+    if [[ -f "$env_src" ]]; then
+        if cp "$env_src" "$IG_CFG_DIR/env.sh"; then
+            chmod 600 "$IG_CFG_DIR/env.sh"
+            success "env.sh deployed for agent secrets"
+        else
+            error "Failed to copy env.sh"
+        fi
+    else
+        warning "env.sh not found: $env_src"
+    fi
+
     # Copy routes
     local route_src="$src_dir/routes"
     info "Attempting to copy routes from $route_src to $IG_ROUTES..."
@@ -583,7 +632,15 @@ function start_ig() {
     
     # Set IG environment variables
     export IG_INSTANCE_DIR="$IG_CFG_DIR"
-    
+
+    # Source env.sh for agent secrets (AGENT_SECRET_ID)
+    if [[ -f "$IG_CFG_DIR/env.sh" ]]; then
+        source "$IG_CFG_DIR/env.sh"
+        info "Loaded IG environment variables from env.sh"
+    else
+        warning "env.sh not found at $IG_CFG_DIR/env.sh - agent auth may not work"
+    fi
+
     # Start IG
     cd "$IG_DIR"
     info "Executing start.sh..."

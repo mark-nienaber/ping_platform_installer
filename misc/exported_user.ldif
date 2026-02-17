@@ -1,0 +1,29 @@
+dn: fr-idm-uuid=cb6fcce0-4097-4c1c-9048-faf17f462e58,ou=people,ou=identities
+objectClass: person
+objectClass: organizationalPerson
+objectClass: inetOrgPerson
+objectClass: iplanet-am-user-service
+objectClass: devicePrintProfilesContainer
+objectClass: kbaInfoContainer
+objectClass: fr-idm-managed-user-explicit
+objectClass: forgerock-am-dashboard-service
+objectClass: inetuser
+objectClass: iplanet-am-auth-configuration-service
+objectClass: iplanet-am-managed-person
+objectClass: iPlanetPreferences
+objectClass: oathDeviceProfilesContainer
+objectClass: pushDeviceProfilesContainer
+objectClass: sunAMAuthAccountLockout
+objectClass: sunFMSAML2NameIdentifier
+objectClass: webauthnDeviceProfilesContainer
+objectClass: top
+cn: test user
+fr-idm-managed-user-meta: {"firstResourceCollection":"managed/user","firstResourceId":"cb6fcce0-4097-4c1c-9048-faf17f462e58","firstPropertyName":"_meta","secondResourceCollection":"internal/usermeta","secondResourceId":"72e72722-ab9f-4dea-9fd7-55b7a19a108d","secondPropertyName":null,"properties":null,"_id":"dd0a4b2d-7659-49ab-8cbe-c738b0f69ca8-280614","_rev":"dd0a4b2d-7659-49ab-8cbe-c738b0f69ca8-280615"}uid=72e72722-ab9f-4dea-9fd7-55b7a19a108d,ou=usermeta,ou=internal,dc=openidm,dc=forgerock,dc=com
+fr-idm-uuid: cb6fcce0-4097-4c1c-9048-faf17f462e58
+givenName: test
+inetUserStatus: active
+mail: testuser1@email.com
+sn: user
+uid: testuser1
+userPassword: {SSHA256}V9Z8JQo8ELfPuES04Eq2ylxZPo5aWYCfaghx61S48kaegnne
+

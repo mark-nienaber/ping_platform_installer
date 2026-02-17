@@ -369,7 +369,7 @@ function validate_network() {
     info "Validating Network Configuration"
     
     # Check hostname resolution
-    for hostname in "$AM_HOSTNAME" "$IDM_HOSTNAME" "$IG_HOSTNAME" "$PLATFORM_HOSTNAME"; do
+    for hostname in "$AM_HOSTNAME" "$IDM_HOSTNAME" "$IG_HOSTNAME" "$PLATFORM_HOSTNAME" "$APP_HOSTNAME"; do
         check_warn "Hostname $hostname resolves" "getent hosts $hostname || grep -q $hostname /etc/hosts"
     done
     

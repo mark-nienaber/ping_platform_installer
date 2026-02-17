@@ -55,6 +55,9 @@ function update_hosts_file() {
         "127.0.0.1  login.example.com"
         "127.0.0.1  admin.example.com"
         "127.0.0.1  enduser.example.com"
+        "127.0.0.1  app.example.com"
+        "127.0.0.1  paz.example.com"
+        "127.0.0.1  pap.example.com"
     )
     
     # Add entries if they don't already exist

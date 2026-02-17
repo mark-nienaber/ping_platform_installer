@@ -1616,6 +1616,93 @@ echo
   rm "$RESPONSE_FILE"
 }
 
+# -----------------------------------------------------------------------------
+# Function: create_igagent
+# Description: Creates the igagent IdentityGatewayAgent in the Alpha realm
+#              for IG CDSSO integration (CrossDomainSingleSignOnFilter).
+# -----------------------------------------------------------------------------
+function create_igagent() {
+info "Executing: Create igagent IdentityGatewayAgent in Alpha Realm"
+
+  # Step 1: Create the IG agent with initial password
+  RESPONSE_FILE=$(mktemp)
+  STATUS=$(curl -s -X PUT \
+    -o "$RESPONSE_FILE" \
+    -w "%{http_code}" \
+    "${HOST}/${AM_CONTEXT}/json/realms/root/realms/alpha/realm-config/agents/IdentityGatewayAgent/igagent" \
+    -H "Accept: application/json" \
+    -H "Content-Type: application/json" \
+    -H "Accept-API-Version: protocol=2.1,resource=1.0" \
+    -H "If-None-Match: *" \
+    -H "X-Requested-With: XMLHttpRequest" \
+    -H "Cookie: iPlanetDirectoryPro=$ADMIN_TOKEN" \
+    -d '{"igTokenIntrospection":"Realm_Subs","secretLabelIdentifier":null,"userpassword":"'"$DEFAULT_PASSWORD"'"}')
+
+  if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
+success "Success: igagent created (HTTP $STATUS)"
+  else
+error "Failure creating igagent: HTTP $STATUS"
+    cat "$RESPONSE_FILE"
+echo
+    rm "$RESPONSE_FILE"
+    return 1
+  fi
+  rm "$RESPONSE_FILE"
+
+  # Step 2: Update the IG agent with full configuration (CDSSO redirects, status)
+  RESPONSE_FILE=$(mktemp)
+  STATUS=$(curl -s -X PUT \
+    -o "$RESPONSE_FILE" \
+    -w "%{http_code}" \
+    "${HOST}/${AM_CONTEXT}/json/realms/root/realms/alpha/realm-config/agents/IdentityGatewayAgent/igagent" \
+    -H "Accept: application/json" \
+    -H "Content-Type: application/json" \
+    -H "Accept-API-Version: protocol=2.1,resource=1.0" \
+    -H "If-Match: *" \
+    -H "X-Requested-With: XMLHttpRequest" \
+    -H "Cookie: iPlanetDirectoryPro=$ADMIN_TOKEN" \
+    -d '{
+    "_id": "igagent",
+    "userpassword": null,
+    "secretLabelIdentifier": {
+        "inherited": false,
+        "value": null
+    },
+    "igTokenIntrospection": {
+        "inherited": false,
+        "value": "Realm_Subs"
+    },
+    "igCdssoLoginUrlTemplate": {
+        "inherited": false
+    },
+    "status": {
+        "inherited": false,
+        "value": "Active"
+    },
+    "igCdssoRedirectUrls": {
+        "inherited": false,
+        "value": [
+            "https://'"$PLATFORM_HOSTNAME"':'"$IG_HTTPS_PORT"'/ssosampleapp/cdsso/redirect",
+            "https://'"$PLATFORM_HOSTNAME"':'"$IG_HTTPS_PORT"'/secure/cdsso/redirect"
+        ]
+    },
+    "_type": {
+        "_id": "IdentityGatewayAgent",
+        "name": "Identity Gateway Agents",
+        "collection": true
+    }
+}')
+
+  if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
+success "Success: igagent configured (HTTP $STATUS)"
+  else
+error "Failure configuring igagent: HTTP $STATUS"
+    cat "$RESPONSE_FILE"
+echo
+  fi
+  rm "$RESPONSE_FILE"
+}
+
 # ==========================
 # Main execution sequence
 # ==========================
@@ -1633,6 +1720,7 @@ create_idm_admin_ui_alpha
 create_idm_admin_ui_root
 create_end_user_ui_alpha
 create_end_user_ui_root
+create_igagent
 configure_idm_integration_service
 configure_validation_service_root
 configure_validation_service_alpha
