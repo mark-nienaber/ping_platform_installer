@@ -18,7 +18,13 @@
     },
     {
       "name": "SystemAndEnvSecretStore-1",
-      "type": "SystemAndEnvSecretStore"
+      "type": "SystemAndEnvSecretStore",
+      "config": {
+        "mappings": [{
+          "secretId": "agent.secret.id",
+          "format": "BASE64"
+        }]
+      }
     }
   ],
   "handler": {
