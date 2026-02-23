@@ -50,6 +50,22 @@ function start_all_services() {
         fi
     fi
     
+    # Wait for AM to be ready before starting dependent services
+    info "Waiting for AM to be ready..."
+    local am_ready=false
+    for i in $(seq 1 30); do
+        if curl -s -o /dev/null -w "%{http_code}" "http://${AM_HOSTNAME}:${TOMCAT_HTTP_PORT}/${AM_CONTEXT}/json/health/live" 2>/dev/null | grep -q "200"; then
+            am_ready=true
+            break
+        fi
+        sleep 2
+    done
+    if $am_ready; then
+        success "AM is ready"
+    else
+        warning "AM may not be fully ready - continuing anyway"
+    fi
+
     # Start IDM - depends on DS and AM
     info "Starting IDM..."
     if [[ -d "$IDM_EXTRACT_DIR" && -x "$IDM_EXTRACT_DIR/startup.sh" ]]; then
@@ -64,6 +80,15 @@ function start_all_services() {
     # Start IG - depends on AM and IDM
     info "Starting IG..."
     if [[ -d "$IG_DIR" && -x "$IG_DIR/bin/start.sh" ]]; then
+        export IG_INSTANCE_DIR="$IG_CFG_DIR"
+        # Source env.sh for agent secrets (AGENT_SECRET_ID)
+        if [[ -f "$IG_CFG_DIR/env.sh" ]]; then
+            source "$IG_CFG_DIR/env.sh"
+        fi
+        # Remove stale PID file if IG is not actually running
+        if [[ -f "$IG_CFG_DIR/tmp/ig.pid" ]] && ! pgrep -f "openig|identity-gateway|\.openig" >/dev/null 2>&1; then
+            rm -f "$IG_CFG_DIR/tmp/ig.pid"
+        fi
         cd "$IG_DIR"
         nohup ./bin/start.sh > /dev/null 2>&1 &
         cd - >/dev/null
@@ -71,9 +96,21 @@ function start_all_services() {
         warning "IG not found or start script missing"
     fi
     
+    # Start PingAuthorize (PAZ) - depends on DS
+    if [[ -d "${PAZ_DIR:-}" && -x "${PAZ_DIR}/bin/start-server" ]]; then
+        info "Starting PingAuthorize Server..."
+        "${PAZ_DIR}/bin/start-server" --quiet 2>/dev/null || warning "Failed to start PingAuthorize Server"
+    fi
+
+    # Start PingAuthorize Policy Editor (PAP) - no --quiet flag (unsupported)
+    if [[ -d "${PAP_DIR:-}" && -x "${PAP_DIR}/bin/start-server" ]]; then
+        info "Starting PingAuthorize Policy Editor..."
+        "${PAP_DIR}/bin/start-server" > /dev/null 2>&1 || warning "Failed to start PingAuthorize Policy Editor"
+    fi
+
     info "Waiting for services to start..."
     sleep 10
-    
+
     success "Service startup completed"
     show_service_status
 }
@@ -82,10 +119,25 @@ function stop_all_services() {
     info "Stopping Platform 8 services..."
     
     # Stop in reverse dependency order
-    
+
+    # Stop PingAuthorize Policy Editor (PAP) - no --quiet flag (unsupported)
+    if [[ -d "${PAP_DIR:-}" && -x "${PAP_DIR}/bin/stop-server" ]]; then
+        info "Stopping PingAuthorize Policy Editor..."
+        "${PAP_DIR}/bin/stop-server" > /dev/null 2>&1 || true
+    fi
+
+    # Stop PingAuthorize Server (PAZ)
+    if [[ -d "${PAZ_DIR:-}" && -x "${PAZ_DIR}/bin/stop-server" ]]; then
+        info "Stopping PingAuthorize Server..."
+        "${PAZ_DIR}/bin/stop-server" --quiet 2>/dev/null || true
+    fi
+    pkill -f "pingauthorize|PingAuthorize" 2>/dev/null || true
+
     # Stop IG
     info "Stopping IG..."
     pkill -f "openig|identity-gateway|\.openig" 2>/dev/null || true
+    # Clean up stale PID file so IG can restart
+    rm -f "${IG_CFG_DIR}/tmp/ig.pid"
     
     # Stop IDM
     info "Stopping IDM..."
@@ -172,7 +224,25 @@ function show_service_status() {
     else
         error "IG: Not running"
     fi
-    
+
+    # PAZ Status
+    if [[ -d "${PAZ_DIR:-}" ]]; then
+        if netstat -tuln 2>/dev/null | grep -q ":${PAZ_HTTPS_PORT:-7443} "; then
+            success "PAZ: Running on port ${PAZ_HTTPS_PORT:-7443}"
+        else
+            error "PAZ: Not running (port ${PAZ_HTTPS_PORT:-7443})"
+        fi
+    fi
+
+    # PAP Status
+    if [[ -d "${PAP_DIR:-}" ]]; then
+        if netstat -tuln 2>/dev/null | grep -q ":${PAP_PORT:-8445} "; then
+            success "PAP: Running on port ${PAP_PORT:-8445}"
+        else
+            error "PAP: Not running (port ${PAP_PORT:-8445})"
+        fi
+    fi
+
     echo "========================="
 }
 
@@ -207,7 +277,17 @@ function create_backup() {
         info "Backing up IG configuration..."
         sudo cp -r "$IG_DIR/config" "$backup_dir/ig-config" 2>/dev/null || true
     fi
-    
+
+    # Backup PAZ configuration
+    if [[ -d "${PAZ_DIR:-}" ]]; then
+        info "Backing up PingAuthorize configuration..."
+        sudo cp -r "${PAZ_DIR}/config" "$backup_dir/paz-config" 2>/dev/null || true
+    fi
+    if [[ -d "${PAP_DIR:-}" ]]; then
+        info "Backing up PingAuthorize Policy Editor configuration..."
+        sudo cp -r "${PAP_DIR}/config" "$backup_dir/pap-config" 2>/dev/null || true
+    fi
+
     success "Backup created at $backup_dir"
 }
 
@@ -241,8 +321,8 @@ function show_usage() {
     echo "  install-tomcat - Install Tomcat 10 using platform8-setup.sh"
     echo "  help          - Show this help message"
     echo ""
-    echo "Service startup order: DS → Tomcat(AM) → IDM → IG"
-    echo "Service shutdown order: IG → IDM → Tomcat(AM) → DS"
+    echo "Service startup order: DS → Tomcat(AM) → IDM → IG → PAZ → PAP"
+    echo "Service shutdown order: PAP → PAZ → IG → IDM → Tomcat(AM) → DS"
 }
 
 # ========================
