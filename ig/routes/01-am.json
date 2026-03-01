@@ -1,7 +1,7 @@
 {
   "name": "am",
   "baseURI": "http://{{AM_HOSTNAME}}:{{TOMCAT_HTTP_PORT}}",
-  "condition": "${find(request.uri.path, '(?:^/am(?!/XUI))')}",
+  "condition": "${find(request.uri.path, '(?:^/am)')}",
   "handler": {
     "type": "Chain",
     "config": {

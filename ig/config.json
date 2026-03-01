@@ -1,21 +1,25 @@
 {
     "heap": [
-{
-        "name": "capture",
-        "type": "CaptureDecorator",
-        "config": {
-          "captureEntity": true
-        }
-      },
-      {
-        "name": "ReverseProxyHandler",
-        "type": "ReverseProxyHandler",
-        "capture": "all"
-      },
+        {
+            "name": "TrustAllClientHandler",
+            "type": "ClientHandler",
+            "config": {
+                "trustManager": {
+                    "type": "TrustAllManager"
+                },
+                "hostnameVerifier": "ALLOW_ALL"
+            }
+        },
+        {
+            "name": "capture",
+            "type": "CaptureDecorator",
+            "config": {
+            "captureEntity": true
+            }
+        },
         {
             "name": "DefaultRoute",
             "type": "StaticResponseHandler",
-        "capture": ["request", "response"],
             "config": {
                 "status": 200,
                 "headers": {
@@ -23,7 +27,7 @@
                         "text/html"
                     ]
                 },
-                "entity": "<html><p><a href='/am'>Access Management</a></p><p><a href='/admin'>Identity Management</a></p></html>"
+                "entity": "<html><p><a href='/enduser-login/?realm=/alpha#/service/PlatformLogin'>End user access</a></p><p><a href='/platform-login/?realm=/#/'>Admin access</a></p></html>"
             }
         },
         {

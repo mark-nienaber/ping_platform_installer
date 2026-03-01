@@ -1,7 +1,7 @@
 {
-  "name": "secure",
+  "name": "cdsso-sample-app",
   "baseURI": "http://{{APP_HOSTNAME}}:{{IG_SAMPLE_APP_HTTP_PORT}}",
-  "condition": "${find(request.uri.path, '(?:^/secure)')}",
+  "condition": "${find(request.uri.path, '(?:^/ssosampleapp)')}",
   "heap": [
     {
       "name": "AmService-alpha",
@@ -32,60 +32,26 @@
     "config": {
       "filters": [
         {
-          "comment": "Rewrite AM redirect to go through IG",
-          "type": "ScriptableFilter",
-          "config": {
-            "type": "application/x-groovy",
-            "source": [
-              "import org.forgerock.http.header.LocationHeader",
-              "return next.handle(context, request).thenOnResult({ response ->",
-              "    def location = response.headers.getFirst('Location')",
-              "    if (location && location.contains('{{AM_HOSTNAME}}')) {",
-              "        location = location.replace('http://{{AM_HOSTNAME}}:{{TOMCAT_HTTP_PORT}}', 'https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}')",
-              "        response.headers.put(new LocationHeader(location))",
-              "    }",
-              "})"
-            ]
-          }
-        },
-        {
           "comment": "CDSSO filter - redirects to AM alpha realm for login",
           "type": "CrossDomainSingleSignOnFilter",
           "config": {
-            "redirectEndpoint": "/secure/cdsso/redirect",
+            "redirectEndpoint": "/ssosampleapp/cdsso/redirect",
             "authCookie": {
-              "path": "/secure",
-              "name": "ig-secure-sso-cookie"
+              "path": "/ssosampleapp",
+              "name": "ig-sso-cookie"
             },
             "amService": "AmService-alpha"
           }
         },
         {
-          "comment": "PAZ policy check - only applies to /secure/mfa paths",
-          "type": "ScriptableFilter",
-          "config": {
-            "type": "application/x-groovy",
-            "file": "MfaPazFilter.groovy",
-            "args": {
-              "mfaPath": "/secure/mfa",
-              "igBaseUrl": "https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}",
-              "amContext": "{{AM_CONTEXT}}",
-              "defaultTree": "AEMOSTEPUP",
-              "returnPath": "/secure/mfa",
-              "pazBaseUrl": "https://{{PAZ_HOSTNAME}}:{{PAZ_HTTPS_PORT}}"
-            },
-            "clientHandler": "TrustAllClientHandler"
-          }
-        },
-        {
-          "comment": "Rewrite /secure to /home for the backend",
+          "comment": "Rewrite /ssosampleapp to /home for the backend",
           "type": "ScriptableFilter",
           "config": {
             "type": "application/x-groovy",
             "source": [
               "def path = request.uri.path",
-              "if (path.startsWith('/secure')) {",
-              "    request.uri.path = path.replaceFirst('/secure', '/home')",
+              "if (path.startsWith('/ssosampleapp')) {",
+              "    request.uri.path = path.replaceFirst('/ssosampleapp', '/home')",
               "}",
               "return next.handle(context, request)"
             ]

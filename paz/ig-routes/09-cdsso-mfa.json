@@ -1,0 +1,99 @@
+{
+  "name": "cdsso-mfa",
+  "baseURI": "http://{{APP_HOSTNAME}}:{{IG_SAMPLE_APP_HTTP_PORT}}",
+  "condition": "${find(request.uri.path, '(?:^/secure)')}",
+  "heap": [
+    {
+      "name": "AmService-alpha",
+      "type": "AmService",
+      "config": {
+        "url": "http://{{AM_HOSTNAME}}:{{TOMCAT_HTTP_PORT}}/{{AM_CONTEXT}}",
+        "realm": "/alpha",
+        "agent": {
+          "username": "igagent",
+          "passwordSecretId": "agent.secret.id"
+        },
+        "secretsProvider": "SystemAndEnvSecretStore-1"
+      }
+    },
+    {
+      "name": "SystemAndEnvSecretStore-1",
+      "type": "SystemAndEnvSecretStore",
+      "config": {
+        "mappings": [{
+          "secretId": "agent.secret.id",
+          "format": "BASE64"
+        }]
+      }
+    }
+  ],
+  "handler": {
+    "type": "Chain",
+    "config": {
+      "filters": [
+        {
+          "comment": "CDSSO filter - redirects to AM alpha realm for login",
+          "type": "CrossDomainSingleSignOnFilter",
+          "config": {
+            "redirectEndpoint": "/secure/cdsso/redirect",
+            "authCookie": {
+              "path": "/secure",
+              "name": "ig-secure-sso-cookie"
+            },
+            "amService": "AmService-alpha"
+          }
+        },
+        {
+          "comment": "PAZ policy check - only applies to /secure/mfa paths",
+          "type": "ScriptableFilter",
+          "config": {
+            "type": "application/x-groovy",
+            "file": "MfaPazFilter.groovy",
+            "args": {
+              "mfaPath": "/secure/mfa",
+              "igBaseUrl": "https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}",
+              "amContext": "{{AM_CONTEXT}}",
+              "defaultTree": "AEMOSTEPUP",
+              "returnPath": "/secure/mfa",
+              "pazBaseUrl": "https://{{PAZ_HOSTNAME}}:{{PAZ_HTTPS_PORT}}"
+            },
+            "clientHandler": "TrustAllClientHandler"
+          }
+        },
+        {
+          "comment": "Rewrite /secure to /home for the backend",
+          "type": "ScriptableFilter",
+          "config": {
+            "type": "application/x-groovy",
+            "source": [
+              "def path = request.uri.path",
+              "if (path.startsWith('/secure')) {",
+              "    request.uri.path = path.replaceFirst('/secure', '/home')",
+              "}",
+              "return next.handle(context, request)"
+            ]
+          }
+        },
+        {
+          "comment": "Add SSO session info as headers to the backend",
+          "type": "HeaderFilter",
+          "config": {
+            "messageType": "REQUEST",
+            "add": {
+              "X-SSO-Token": ["${contexts.amSession.token}"]
+            }
+          }
+        },
+        {
+          "comment": "Always redirect to IG rather than sample app",
+          "type": "LocationHeaderFilter",
+          "config": {
+            "baseURI": "https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}/"
+          }
+        }
+      ],
+      "capture": "all",
+      "handler": "ReverseProxyHandler"
+    }
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "name": "sso-sample-app-ssofilter",
+  "baseURI": "http://{{APP_HOSTNAME}}:{{IG_SAMPLE_APP_HTTP_PORT}}",
+  "condition": "${find(request.uri.path, '(?:^/ssofilter)')}",
+  "heap": [
+    {
+      "name": "AmService-alpha",
+      "type": "AmService",
+      "config": {
+        "url": "http://{{AM_HOSTNAME}}:{{TOMCAT_HTTP_PORT}}/{{AM_CONTEXT}}",
+        "realm": "/alpha",
+        "agent": {
+          "username": "igagent",
+          "passwordSecretId": "agent.secret.id"
+        },
+        "secretsProvider": "SystemAndEnvSecretStore-1"
+      }
+    },
+    {
+      "name": "SystemAndEnvSecretStore-1",
+      "type": "SystemAndEnvSecretStore",
+      "config": {
+        "mappings": [{
+          "secretId": "agent.secret.id",
+          "format": "BASE64"
+        }]
+      }
+    }
+  ],
+  "handler": {
+    "type": "Chain",
+    "config": {
+      "filters": [
+        {
+          "comment": "Rewrite SSO filter redirect so the browser goes to AM through IG, not directly to AM",
+          "type": "LocationHeaderFilter",
+          "config": {
+            "baseURI": "https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}"
+          }
+        },
+        {
+          "comment": "SSO filter - validates AM session cookie from alpha realm. Requires AM cookie domain to include IG hostname (e.g. .aemo.local). If no valid AM session, redirects to AM login.",
+          "type": "SingleSignOnFilter",
+          "config": {
+            "amService": "AmService-alpha"
+          }
+        },
+        {
+          "comment": "Rewrite /ssofilter to /home for the backend",
+          "type": "ScriptableFilter",
+          "config": {
+            "type": "application/x-groovy",
+            "source": [
+              "def path = request.uri.path",
+              "if (path.startsWith('/ssofilter')) {",
+              "    request.uri.path = path.replaceFirst('/ssofilter', '/home')",
+              "}",
+              "return next.handle(context, request)"
+            ]
+          }
+        },
+        {
+          "comment": "Add SSO session info as headers to the backend",
+          "type": "HeaderFilter",
+          "config": {
+            "messageType": "REQUEST",
+            "add": {
+              "X-SSO-Token": ["${contexts.amSession.token}"]
+            }
+          }
+        },
+        {
+          "comment": "Always redirect to IG rather than sample app",
+          "type": "LocationHeaderFilter",
+          "config": {
+            "baseURI": "https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}/"
+          }
+        }
+      ],
+      "capture": "all",
+      "handler": "ReverseProxyHandler"
+    }
+  }
+}

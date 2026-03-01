@@ -1,7 +1,7 @@
 {
-  "name": "sso-sample-app",
+  "name": "secure-ssofilter",
   "baseURI": "http://{{APP_HOSTNAME}}:{{IG_SAMPLE_APP_HTTP_PORT}}",
-  "condition": "${find(request.uri.path, '(?:^/ssosampleapp)')}",
+  "condition": "${find(request.uri.path, '(?:^/mfasso)')}",
   "heap": [
     {
       "name": "AmService-alpha",
@@ -32,43 +32,45 @@
     "config": {
       "filters": [
         {
-          "comment": "Rewrite AM redirect to go through IG",
-          "type": "ScriptableFilter",
+          "comment": "Rewrite SSO filter redirect so the browser goes to AM through IG, not directly to AM",
+          "type": "LocationHeaderFilter",
           "config": {
-            "type": "application/x-groovy",
-            "source": [
-              "import org.forgerock.http.header.LocationHeader",
-              "return next.handle(context, request).thenOnResult({ response ->",
-              "    def location = response.headers.getFirst('Location')",
-              "    if (location && location.contains('{{AM_HOSTNAME}}')) {",
-              "        location = location.replace('http://{{AM_HOSTNAME}}:{{TOMCAT_HTTP_PORT}}', 'https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}')",
-              "        response.headers.put(new LocationHeader(location))",
-              "    }",
-              "})"
-            ]
+            "baseURI": "https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}"
           }
         },
         {
-          "comment": "CDSSO filter - redirects to AM alpha realm for login",
-          "type": "CrossDomainSingleSignOnFilter",
+          "comment": "SSO filter - validates AM session cookie from alpha realm. Requires AM cookie domain to include IG hostname. If no valid AM session, redirects to AM login.",
+          "type": "SingleSignOnFilter",
           "config": {
-            "redirectEndpoint": "/ssosampleapp/cdsso/redirect",
-            "authCookie": {
-              "path": "/ssosampleapp",
-              "name": "ig-sso-cookie"
-            },
             "amService": "AmService-alpha"
           }
         },
         {
-          "comment": "Rewrite /ssosampleapp to /home for the backend",
+          "comment": "PAZ policy check - only applies to /mfasso/mfa paths",
+          "type": "ScriptableFilter",
+          "config": {
+            "type": "application/x-groovy",
+            "file": "MfaPazFilter.groovy",
+            "args": {
+              "mfaPath": "/mfasso/mfa",
+              "igBaseUrl": "https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}",
+              "amContext": "{{AM_CONTEXT}}",
+              "defaultTree": "AEMOSTEPUP",
+              "returnPath": "/mfasso/mfa",
+              "pazBaseUrl": "https://{{PAZ_HOSTNAME}}:{{PAZ_HTTPS_PORT}}"
+            },
+            "clientHandler": "TrustAllClientHandler"
+          }
+        },
+        {
+          "comment": "Rewrite /mfasso to /home for the backend",
           "type": "ScriptableFilter",
           "config": {
             "type": "application/x-groovy",
             "source": [
               "def path = request.uri.path",
-              "if (path.startsWith('/ssosampleapp')) {",
-              "    request.uri.path = path.replaceFirst('/ssosampleapp', '/home')",
+              "if (path.startsWith('/mfasso')) {",
+              "    request.uri.path = path.replaceFirst('/mfasso', '/home')",
               "}",
               "return next.handle(context, request)"
             ]

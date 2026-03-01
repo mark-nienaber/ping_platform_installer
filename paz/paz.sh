@@ -380,6 +380,151 @@ function install_policy_editor() {
 }
 
 # -----------------------------------------------------------------------------
+# Export PAZ cert and import into IG's JVM cacerts
+# -----------------------------------------------------------------------------
+function export_paz_cert_to_ig_truststore() {
+    info "Exporting PAZ self-signed certificate and importing into IG JVM truststore..."
+
+    # Export the PAZ self-signed cert via openssl
+    local paz_cert_file="/tmp/paz-server-cert.pem"
+    info "Extracting certificate from ${PAZ_HOSTNAME}:${PAZ_HTTPS_PORT}..."
+    if ! openssl s_client -connect "${PAZ_HOSTNAME}:${PAZ_HTTPS_PORT}" < /dev/null 2>/dev/null \
+        | openssl x509 > "$paz_cert_file" 2>/dev/null; then
+        error "Failed to extract PAZ certificate"
+        return 1
+    fi
+
+    # Verify we got a valid cert
+    if [[ ! -s "$paz_cert_file" ]]; then
+        error "PAZ certificate file is empty - is PAZ running on ${PAZ_HOSTNAME}:${PAZ_HTTPS_PORT}?"
+        rm -f "$paz_cert_file"
+        return 1
+    fi
+
+    info "PAZ certificate extracted:"
+    openssl x509 -in "$paz_cert_file" -noout -subject -issuer -dates 2>/dev/null | sed 's/^/  /'
+
+    # Find the JVM cacerts used by IG
+    local java_bin
+    java_bin=$(readlink -f "$(which java)")
+    local java_home="${java_bin%/bin/java}"
+    local jvm_cacerts="${java_home}/lib/security/cacerts"
+
+    if [[ ! -f "$jvm_cacerts" ]]; then
+        error "JVM cacerts not found at: $jvm_cacerts"
+        rm -f "$paz_cert_file"
+        return 1
+    fi
+    info "JVM cacerts: $jvm_cacerts"
+
+    # Remove existing PAZ cert alias if present
+    keytool -delete -keystore "$jvm_cacerts" \
+        -storepass changeit \
+        -alias "paz-server-cert" 2>/dev/null || true
+
+    # Import the PAZ cert
+    if keytool -importcert -keystore "$jvm_cacerts" \
+        -storepass changeit \
+        -alias "paz-server-cert" \
+        -file "$paz_cert_file" \
+        -noprompt 2>&1; then
+        success "PAZ certificate imported into JVM cacerts (alias: paz-server-cert)"
+    else
+        error "Failed to import PAZ certificate into JVM cacerts"
+        rm -f "$paz_cert_file"
+        return 1
+    fi
+
+    # Verify import
+    if keytool -list -keystore "$jvm_cacerts" -storepass changeit -alias "paz-server-cert" >/dev/null 2>&1; then
+        success "PAZ certificate verified in JVM cacerts"
+    else
+        error "PAZ certificate not found in cacerts after import"
+    fi
+
+    rm -f "$paz_cert_file"
+    info "NOTE: Restart IG after this step for the certificate to take effect"
+}
+
+# -----------------------------------------------------------------------------
+# Deploy PAZ-dependent IG routes and Groovy scripts
+# -----------------------------------------------------------------------------
+function deploy_ig_pdp_routes() {
+    info "Deploying PAZ-dependent IG routes and scripts..."
+
+    local route_src="${SCRIPT_DIR}/ig-routes"
+    local script_src="${SCRIPT_DIR}/ig-scripts"
+    local ig_routes="${IG_ROUTES:-${HOME}/.openig/config/routes}"
+    local ig_scripts="${IG_CFG_DIR:-${HOME}/.openig}/config/scripts/groovy"
+
+    # Verify IG config directory exists
+    if [[ ! -d "${IG_CONFIG:-${HOME}/.openig/config}" ]]; then
+        warning "IG config directory not found - is PingGateway installed?"
+        warning "Skipping PAZ route deployment"
+        return 0
+    fi
+
+    # Deploy routes
+    if [[ -d "$route_src" ]]; then
+        mkdir -p "$ig_routes"
+        local route_count=0
+
+        shopt -s nullglob
+        for file in "$route_src"/*.json; do
+            local route_name=$(basename "$file")
+            if cp "$file" "$ig_routes/"; then
+                # Replace placeholders
+                local deployed="${ig_routes}/${route_name}"
+                sed -i "s|{{AM_HOSTNAME}}|${AM_HOSTNAME:-am.example.com}|g" "$deployed"
+                sed -i "s|{{TOMCAT_HTTP_PORT}}|${TOMCAT_HTTP_PORT:-8081}|g" "$deployed"
+                sed -i "s|{{AM_CONTEXT}}|${AM_CONTEXT:-am}|g" "$deployed"
+                sed -i "s|{{PLATFORM_HOSTNAME}}|${PLATFORM_HOSTNAME:-platform.example.com}|g" "$deployed"
+                sed -i "s|{{IG_HTTPS_PORT}}|${IG_HTTPS_PORT:-9443}|g" "$deployed"
+                sed -i "s|{{APP_HOSTNAME}}|${APP_HOSTNAME:-app.example.com}|g" "$deployed"
+                sed -i "s|{{IG_SAMPLE_APP_HTTP_PORT}}|${IG_SAMPLE_APP_HTTP_PORT:-4001}|g" "$deployed"
+                sed -i "s|{{PAZ_HOSTNAME}}|${PAZ_HOSTNAME:-paz.example.com}|g" "$deployed"
+                sed -i "s|{{PAZ_HTTPS_PORT}}|${PAZ_HTTPS_PORT:-7443}|g" "$deployed"
+                success "Route deployed: $route_name"
+                route_count=$((route_count + 1))
+            else
+                error "Failed to deploy route: $route_name"
+            fi
+        done
+        shopt -u nullglob
+
+        if [[ $route_count -gt 0 ]]; then
+            success "Deployed $route_count PAZ routes to $ig_routes"
+        fi
+    else
+        warning "No PAZ routes directory found: $route_src"
+    fi
+
+    # Deploy Groovy scripts
+    if [[ -d "$script_src" ]]; then
+        mkdir -p "$ig_scripts"
+        local script_count=0
+
+        shopt -s nullglob
+        for file in "$script_src"/*.groovy; do
+            local script_name=$(basename "$file")
+            if cp "$file" "$ig_scripts/"; then
+                success "Groovy script deployed: $script_name"
+                script_count=$((script_count + 1))
+            else
+                error "Failed to deploy Groovy script: $script_name"
+            fi
+        done
+        shopt -u nullglob
+
+        if [[ $script_count -gt 0 ]]; then
+            success "Deployed $script_count Groovy scripts to $ig_scripts"
+        fi
+    else
+        warning "No PAZ scripts directory found: $script_src"
+    fi
+}
+
+# -----------------------------------------------------------------------------
 # Configure PAS to use PAP (requires both to be running)
 # -----------------------------------------------------------------------------
 function configure_pas_to_use_pap() {
@@ -518,6 +663,12 @@ function main() {
 
     # Install PingAuthorize Server
     install_pingauthorize_server
+
+    # Export PAZ cert into IG's JVM truststore
+    export_paz_cert_to_ig_truststore
+
+    # Deploy PAZ-dependent IG routes and Groovy scripts
+    deploy_ig_pdp_routes
 
     # Install Policy Editor
     install_policy_editor

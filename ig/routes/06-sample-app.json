@@ -21,11 +21,13 @@
           }
         },
         {
-          "comment": "Call risk API and add riskScore as a header to the backend request",
-          "type": "ScriptableFilter",
+          "comment": "Add custom header to the backend request",
+          "type": "HeaderFilter",
           "config": {
-            "type": "application/x-groovy",
-            "file": "RiskScoreFilter.groovy"
+            "messageType": "REQUEST",
+            "add": {
+              "X-Custom-Header": ["Custom Header Value"]
+            }
           }
         },
         {

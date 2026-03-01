@@ -472,32 +472,17 @@ function copy_ig_files() {
     local src_dir="${SCRIPT_DIR}/ig"
     local files_copied=0
     
-    # Determine which config to use
-    local config_file="config-ui.json"
-    if [[ "$1" == "noui" ]]; then
-        config_file="config-noui.json"
-        info "Using no-UI configuration"
-    else
-        info "Using UI-enabled configuration"
-    fi
-    
-            info "COPYING CONFIG"
-
     # Copy main config
-    if [[ -f "$src_dir/$config_file" ]]; then
-        if cp "$src_dir/$config_file" "$IG_CONFIG/config.json"; then
+    if [[ -f "$src_dir/config.json" ]]; then
+        if cp "$src_dir/config.json" "$IG_CONFIG/config.json"; then
             success "Main config deployed"
             files_copied=$((files_copied + 1))
-                        info "COPYING CONFI GFINISH"
-
         else
             error "Failed to copy main config"
         fi
     else
-        error "Config file not found: $src_dir/$config_file"
+        error "Config file not found: $src_dir/config.json"
     fi
-    
-    info "COPYING CONFIG DONE"
 
     
     # Copy admin.json
@@ -831,27 +816,20 @@ function main() {
     info "Installation time: $(date)"
     echo
     
-    # Parse command line options
-    local config_mode="ui"
-    if [[ "${1:-}" == "--noui" ]]; then
-        config_mode="noui"
-        info "Installing IG without UI routes"
-    fi
-    
     # Validate prerequisites
     validate_prerequisites
-    
+
     # Clean up previous installation
     clear_ig
-    
+
     # Prepare TLS keys
     prepare_keys
-    
+
     # Install IG
     install_ig
-    
+
     # Deploy configuration
-    copy_ig_files "$config_mode"
+    copy_ig_files
     
     # Start IG
     start_ig

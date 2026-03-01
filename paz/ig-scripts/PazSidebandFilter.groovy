@@ -19,8 +19,8 @@ def pdpPayload = new JsonBuilder([
 // Call PingAuthorize PDP API (governance-engine)
 def pdpRequest = new Request()
 pdpRequest.method = "POST"
-def pazUrl = binding.hasVariable('pazBaseUrl') ? pazBaseUrl : "https://paz.example.com:7443"
-pdpRequest.uri = "${pazUrl}/governance-engine"
+def pazBaseUrlVal = binding.hasVariable('pazBaseUrl') ? pazBaseUrl : "https://paz.example.com:7443"
+pdpRequest.uri = "${pazBaseUrlVal}/governance-engine"
 pdpRequest.headers.add("Content-Type", "application/json")
 pdpRequest.entity.string = pdpPayload
 
