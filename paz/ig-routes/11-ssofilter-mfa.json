@@ -25,6 +25,13 @@
           "format": "BASE64"
         }]
       }
+    },
+    {
+      "name": "UserProfileService-1",
+      "type": "UserProfileService",
+      "config": {
+        "amService": "AmService-alpha"
+      }
     }
   ],
   "handler": {
@@ -43,6 +50,14 @@
           "type": "SingleSignOnFilter",
           "config": {
             "amService": "AmService-alpha"
+          }
+        },
+        {
+          "comment": "Fetch user profile attributes from AM (populates contexts.userProfile)",
+          "type": "UserProfileFilter",
+          "config": {
+            "username": "${contexts.ssoToken.info.uid}",
+            "userProfileService": "UserProfileService-1"
           }
         },
         {
@@ -77,12 +92,13 @@
           }
         },
         {
-          "comment": "Add SSO session info as headers to the backend",
+          "comment": "Add SSO session info and user profile as headers to the backend",
           "type": "HeaderFilter",
           "config": {
             "messageType": "REQUEST",
             "add": {
-              "X-SSO-Token": ["${contexts.amSession.token}"]
+              "X-SSO-Token": ["${contexts.ssoToken.token}"],
+              "X-Identity-Email": ["${contexts.userProfile.rawInfo.mail[0]}"]
             }
           }
         },
