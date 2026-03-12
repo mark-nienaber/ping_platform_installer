@@ -21,13 +21,16 @@ ROOT_USER_DN="${PAZ_ROOT_USER_DN}"
 ROOT_USER_PASSWORD="${PAZ_ROOT_USER_PASSWORD}"
 DECISION_POINT_SHARED_SECRET="${PAZ_DECISION_POINT_SHARED_SECRET}"
 
-# -----------------------------------------------------------------------------
-# Logging functions
-# -----------------------------------------------------------------------------
-function info()    { echo -e "[$(date '+%H:%M:%S')] \033[1;34m[INFO]\033[0m  $*"; }
-function success() { echo -e "[$(date '+%H:%M:%S')] \033[1;32m[OK]\033[0m    $*"; }
-function warning() { echo -e "[$(date '+%H:%M:%S')] \033[1;33m[WARN]\033[0m  $*"; }
-function error()   { echo -e "[$(date '+%H:%M:%S')] \033[1;31m[ERROR]\033[0m $*"; }
+# Load shared logging library
+_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+if [[ -f "${_LIB_DIR}/logging.sh" ]]; then
+    source "${_LIB_DIR}/logging.sh"
+else
+    info()    { echo "[INFO]  $*"; }
+    success() { echo "[OK]    $*"; }
+    warning() { echo "[WARN]  $*"; }
+    error()   { echo "[ERROR] $*"; }
+fi
 
 # -----------------------------------------------------------------------------
 # Dynamic file detection
@@ -526,7 +529,7 @@ function configure_pas_to_use_pap() {
 # -----------------------------------------------------------------------------
 function show_summary() {
     echo
-    success "===== PingAuthorize Installation Complete ====="
+    banner "PingAuthorize Installation Complete"
     echo
     info "PingAuthorize Server (PAS):"
     echo "  Console:    https://${PAZ_HOSTNAME}:${PAZ_HTTPS_PORT}/console/login"
@@ -566,9 +569,8 @@ function show_summary() {
 # Main execution
 # -----------------------------------------------------------------------------
 function main() {
-    info "===== PingAuthorize Installation Script ====="
+    banner "PingAuthorize Installation"
     info "Installation time: $(date)"
-    echo
 
     # Change to project directory
     cd "$SCRIPT_DIR"

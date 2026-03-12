@@ -10,13 +10,16 @@ set -euo pipefail
 # Load environment variables
 source ./platformconfig.env
 
-# -----------------------------------------------------------------------------
-# Enhanced logging functions
-# -----------------------------------------------------------------------------
-function info()    { echo -e "\033[1;34m[INFO]\033[0m  $*"; }
-function success() { echo -e "\033[1;32m[✔]\033[0m     $*"; }
-function warning() { echo -e "\033[1;33m[⚠]\033[0m     $*"; }
-function error()   { echo -e "\033[1;31m[✖]\033[0m     $*"; }
+# Load shared logging library
+_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+if [[ -f "${_LIB_DIR}/logging.sh" ]]; then
+    source "${_LIB_DIR}/logging.sh"
+else
+    info()    { echo "[INFO]  $*"; }
+    success() { echo "[OK]    $*"; }
+    warning() { echo "[WARN]  $*"; }
+    error()   { echo "[ERROR] $*"; }
+fi
 
 # ==========================
 # Dynamic file detection
@@ -619,8 +622,9 @@ function pre_install_checks() {
 # ==========================
 # Main execution sequence
 # ==========================
-info "Starting DS installation process..."
-info "Installation will create DS instances in: ${DS_DIR}"
+banner "PingDS Installation"
+info "DS ZIP: $(basename "$DS_ZIP_FILE")"
+info "Installation directory: ${DS_DIR}"
 
 # Kill any existing DS processes
 kill_ds_processes
@@ -648,7 +652,7 @@ test_ldap_secure_bind
 
 # Final summary
 echo
-success "===== DS Installation Complete ====="
+banner "PingDS Installation Complete"
 info "Installed instances:"
 for instance in "${INSTALLED_INSTANCES[@]}"; do
     echo "  - DS $instance"

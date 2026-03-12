@@ -10,13 +10,16 @@ set -euo pipefail
 # Load environment variables
 source ./platformconfig.env
 
-# -----------------------------------------------------------------------------
-# Enhanced logging functions
-# -----------------------------------------------------------------------------
-function info()    { echo -e "[$(date '+%H:%M:%S')] \033[1;34m[INFO]\033[0m  $*"; }
-function success() { echo -e "[$(date '+%H:%M:%S')] \033[1;32m[✔]\033[0m     $*"; }
-function warning() { echo -e "[$(date '+%H:%M:%S')] \033[1;33m[⚠]\033[0m     $*"; }
-function error()   { echo -e "[$(date '+%H:%M:%S')] \033[1;31m[✖]\033[0m     $*"; }
+# Load shared logging library
+_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+if [[ -f "${_LIB_DIR}/logging.sh" ]]; then
+    source "${_LIB_DIR}/logging.sh"
+else
+    info()    { echo "[INFO]  $*"; }
+    success() { echo "[OK]    $*"; }
+    warning() { echo "[WARN]  $*"; }
+    error()   { echo "[ERROR] $*"; }
+fi
 
 # ==========================
 # Dynamic file detection
@@ -445,7 +448,7 @@ function restart_tomcat() {
 # -----------------------------------------------------------------------------
 function show_access_info() {
     echo
-    success "===== Platform UI Installation Complete ====="
+    banner "Platform UI Installation Complete"
     echo
     info "UI Components Installed:"
     echo "  ✓ Platform Admin UI"
@@ -482,10 +485,9 @@ function show_access_info() {
 # Main execution
 # -----------------------------------------------------------------------------
 function main() {
-    info "===== Starting Platform UI Installation ====="
+    banner "Platform UI Installation"
     info "UI ZIP: $(basename "$UI_ZIP")"
     info "Installation time: $(date)"
-    echo
     
     # Validate prerequisites
     validate_prerequisites

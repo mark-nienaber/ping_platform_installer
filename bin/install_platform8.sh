@@ -10,14 +10,22 @@ set -euo pipefail
 # Load central configuration
 source ./platformconfig.env
 
+# Load shared logging library
+_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+if [[ -f "${_LIB_DIR}/logging.sh" ]]; then
+    source "${_LIB_DIR}/logging.sh"
+else
+    info()    { echo "[INFO]  $*"; }
+    success() { echo "[OK]    $*"; }
+    warning() { echo "[WARN]  $*"; }
+    error()   { echo "[ERROR] $*"; }
+fi
+
 # Setup logging directory and file
 LOG_DIR="/var/log/platform8"
 LOG_FILE="$LOG_DIR/install-$(date +%Y%m%d-%H%M%S).log"
 SCRIPT_STATE_FILE="/tmp/.platform8_install_state"
 
-# -----------------------------------------------------------------------------
-# Enhanced logging functions with timestamps
-# -----------------------------------------------------------------------------
 function setup_logging() {
     sudo mkdir -p "$LOG_DIR"
     sudo chown "$USER:$USER" "$LOG_DIR"
@@ -25,11 +33,6 @@ function setup_logging() {
     exec 2>&1
     info "Logging to $LOG_FILE"
 }
-
-function info()    { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] \033[1;34m[INFO]\033[0m  $*"; }
-function success() { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] \033[1;32m[✔]\033[0m     $*"; }
-function warning() { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] \033[1;33m[⚠]\033[0m     $*"; }
-function error()   { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] \033[1;31m[✖]\033[0m     $*"; }
 
 # -----------------------------------------------------------------------------
 # State management for rollback
@@ -736,77 +739,74 @@ function configure_ui() {
 # Service status display
 # -----------------------------------------------------------------------------
 function show_final_status() {
-    echo
-    info "===== 🎉 PLATFORM 8 INSTALLATION COMPLETE ====="
-    echo
-    info "Service Status:"
-    echo "---------------"
-    
+    summary_init
+
     # DS Status
     for instance in config cts idrepo; do
         local port_var="DS_$(echo $instance | tr '[:lower:]' '[:upper:]')_SERVER_LDAPS_PORT"
-        # Handle special case for config -> amconfig
         if [[ "$instance" == "config" ]]; then
             port_var="DS_AMCONFIG_SERVER_LDAPS_PORT"
         fi
         local port="${!port_var:-}"
         if [[ -n "$port" ]] && netstat -tuln 2>/dev/null | grep -q ":$port "; then
-            success "DS $instance: Running"
+            summary_add "DS $instance" "Running" "ok"
         else
-            error "DS $instance: Not running"
+            summary_add "DS $instance" "Not running" "fail"
         fi
     done
-    
-    # AM Status (through IG)
+
+    # AM Status
     if curl -s -o /dev/null --insecure "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/am" 2>/dev/null; then
-        success "AM: Accessible through IG"
+        summary_add "PingAM" "Running" "ok"
     else
-        error "AM: Not accessible through IG"
+        summary_add "PingAM" "Not accessible" "fail"
     fi
-    
-    # IDM Status (through IG)
+
+    # IDM Status
     if curl -s -o /dev/null --insecure "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/admin" 2>/dev/null; then
-        success "IDM: Accessible through IG"
+        summary_add "PingIDM" "Running" "ok"
     else
-        error "IDM: Not accessible through IG"
+        summary_add "PingIDM" "Not accessible" "fail"
     fi
-    
+
     # IG Status
     if curl -s -o /dev/null --insecure "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT" 2>/dev/null; then
-        success "IG: Running on HTTPS port"
+        summary_add "PingGateway" "Running" "ok"
     else
-        error "IG: Not accessible on HTTPS port"
+        summary_add "PingGateway" "Not accessible" "fail"
     fi
 
     # PAZ Status
     if [[ -d "${PAZ_DIR:-}" ]]; then
         if curl -s -o /dev/null --insecure "https://${PAZ_HOSTNAME}:${PAZ_HTTPS_PORT}" 2>/dev/null; then
-            success "PAZ: Running"
+            summary_add "PingAuthorize" "Running" "ok"
         else
-            warning "PAZ: Not accessible (may not be installed)"
+            summary_add "PingAuthorize" "Not accessible" "fail"
         fi
         if curl -s -o /dev/null --insecure "https://${PAP_HOSTNAME}:${PAP_PORT}" 2>/dev/null; then
-            success "PAP: Running"
+            summary_add "Policy Editor" "Running" "ok"
         else
-            warning "PAP: Not accessible (may not be installed)"
+            summary_add "Policy Editor" "Not accessible" "fail"
         fi
     fi
-    
-    echo
-    info "Access URLs (via IG):"
-    echo "---------------------"
-    info "Platform Admin UI: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/platform/"
-    info "End-user UI: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/enduser/"
-    info "AM Console: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/am/console"
-    info "IDM Admin: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/admin"
-    info "IG Front Page: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT"
+
+    summary_print
+
+    # Access URLs
+    local urls=(
+        "AM Console" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/am/console"
+        "IDM Admin" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/admin"
+        "End User UI" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/enduser/"
+        "Platform Admin" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/platform/"
+        "PingGateway" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT"
+    )
     if [[ -d "${PAZ_DIR:-}" ]]; then
-        info "PAZ Console: https://$PAZ_HOSTNAME:$PAZ_HTTPS_PORT/console/login"
-        info "PAP Editor: https://$PAP_HOSTNAME:$PAP_PORT"
+        urls+=("PAZ Console" "https://$PAZ_HOSTNAME:$PAZ_HTTPS_PORT/console/login")
+        urls+=("Policy Editor" "https://$PAP_HOSTNAME:$PAP_PORT")
     fi
-    echo
+    summary_urls "${urls[@]}"
+
     info "Installation log: $LOG_FILE"
-    echo
 }
 
 # ========================
@@ -820,81 +820,56 @@ trap 'warning "Script interrupted"; exit 130' INT TERM
 # Initialize logging
 setup_logging
 
-info "===== 🚀 PLATFORM 8 INSTALLATION START ====="
-info "Installation started at: $(date)"
-info "Installation log: $LOG_FILE"
-echo
-
-# Run pre-flight checks
-info "────────── 🔍 PRE-FLIGHT CHECKS ──────────"
-#preflight_checks
-echo
-
 # AM configuration mode - DS based config
 am_config_choice="2"
-info "Using DS based Config for AM"
-echo
+
+banner "Platform 8 Installation"
+info "Started at $(date)"
+info "Log file: $LOG_FILE"
+info "Configuration: DS-based"
+
+step_init 9
 
 # Execute installation steps
 
-info "────────── 🔧 STEP 1: Stop IDM ──────────"
+step_begin "Stop existing services"
 stop_idm_if_running
-success "✅ Step 1 complete: IDM stopped"
-echo
+step_end
 
-info "────────── 🧹 STEP 2: Cleanup AM ──────────"
+step_begin "Clean up previous installation"
 cleanup_am
-success "✅ Step 2 complete: AM cleaned up"
-echo
+step_end
 
-info "────────── 📂 STEP 3: Configure DS ──────────"
+step_begin "Configure PingDS"
 configure_ds
-success "✅ Step 3 complete: DS configured"
-
-# Warning: Configuring disk thresholds for low hard disk development environments
-info "Configuring disk thresholds for development environments..."
 if [[ -x "../ds/configure_disk_thresholds.sh" ]]; then
     ../ds/configure_disk_thresholds.sh || warning "Disk threshold configuration had issues but continuing..."
-    success "✅ Disk thresholds configured for development environments"
-else
-    warning "Disk threshold script not found at ../ds/configure_disk_thresholds.sh - skipping"
 fi
-echo
+step_end
 
-info "────────── ⚙️ STEP 4: Deploy AM ──────────"
-if [[ "$am_config_choice" == "1" ]]; then
-    configure_am_fbc
-    success "✅ Step 4 complete: AM deployed with FBC"
-else
-    configure_am
-    success "✅ Step 4 complete: AM deployed with DS"
-fi
-echo
+step_begin "Deploy PingAM"
+configure_am
+step_end
 
-info "────────── 🔐 STEP 5: Configure AM via REST ──────────"
+step_begin "Configure AM via REST"
 configure_am_via_rest
-success "✅ Step 5 complete: AM Configured"
-echo
+step_end
 
-info "────────── 🔐 STEP 6: Deploy IDM ──────────"
+step_begin "Deploy PingIDM"
 configure_idm
-success "✅ Step 6 complete: IDM deployed"
-echo
+step_end
 
-info "────────── 🔐 STEP 7: Deploy IG ──────────"
+step_begin "Deploy PingGateway"
 configure_ig
-success "✅ Step 7 complete: IG deployed"
-echo
+step_end
 
-info "────────── 🛡️ STEP 8: Deploy PingAuthorize (PAZ) ──────────"
+step_begin "Deploy PingAuthorize"
 configure_paz
-success "✅ Step 8 complete: PAZ deployed"
-echo
+step_end
 
-info "────────── 🖥️ STEP 9: Deploy UI ──────────"
+step_begin "Deploy Platform UI"
 configure_ui
-success "✅ Step 9 complete: UI deployed"
-echo
+step_end
 
 # Clean up state file on success
 rm -f "$SCRIPT_STATE_FILE"
@@ -902,5 +877,4 @@ rm -f "$SCRIPT_STATE_FILE"
 # Show final status
 show_final_status
 
-info "Installation completed at: $(date)"
 success "Platform 8 installation completed successfully!"

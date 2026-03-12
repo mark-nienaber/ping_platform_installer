@@ -6,13 +6,16 @@
 
 set -euo pipefail
 
-# -----------------------------------------------------------------------------
-# Simple coloured-log functions
-# -----------------------------------------------------------------------------
-function info()    { echo -e "\033[1;34m[INFO]\033[0m  $*"; }
-function success() { echo -e "\033[1;32m[✔]\033[0m     $*"; }
-function error()   { echo -e "\033[1;31m[✖]\033[0m     $*"; }
-
+# Load shared logging library
+_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+if [[ -f "${_LIB_DIR}/logging.sh" ]]; then
+    source "${_LIB_DIR}/logging.sh"
+else
+    info()    { echo "[INFO]  $*"; }
+    success() { echo "[OK]    $*"; }
+    warning() { echo "[WARN]  $*"; }
+    error()   { echo "[ERROR] $*"; }
+fi
 
 # ==========================
 # Load environment variables
@@ -27,7 +30,7 @@ ADMIN_TOKEN=""
 # Description: Logs in as amadmin and retrieves the session token.
 # -----------------------------------------------------------------------------
 function am_admin_login() {
-info "Executing: AM - Amadmin login"
+task_begin "Amadmin login"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -42,7 +45,7 @@ info "Executing: AM - Amadmin login"
     -d "{}")
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
     ADMIN_TOKEN=$(jq -r '.tokenId' "$RESPONSE_FILE")
@@ -57,7 +60,7 @@ echo
     fi
     echo "AdminSsoTokenId set: $ADMIN_TOKEN"
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -73,7 +76,7 @@ echo
 # Description: Creates the Alpha realm.
 # -----------------------------------------------------------------------------
 function create_alpha_realm() {
-info "Executing: AM.- Create Alpha Realm"
+task_begin "Create Alpha Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -90,11 +93,11 @@ info "Executing: AM.- Create Alpha Realm"
     -d "{\"name\":\"alpha\",\"active\":true,\"parentPath\":\"/\",\"aliases\":[]}")
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -108,7 +111,7 @@ echo
 # Description: Configures the identity repository for the Alpha realm.
 # -----------------------------------------------------------------------------
 function configure_alpha_realm_repo() {
-info "Executing: AM - Configure Alpha Realm Repo"
+task_begin "Configure Alpha Realm Repo"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -303,11 +306,11 @@ info "Executing: AM - Configure Alpha Realm Repo"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -321,7 +324,7 @@ echo
 # Description: Deletes the OpenDJ configuration in the top level realm.
 # -----------------------------------------------------------------------------
 function delete_opendj_top_level() {
-info "Executing: Delete the configuration for OpenDJ in Top Level Realm"
+task_begin "Delete the configuration for OpenDJ in Top Level Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -338,11 +341,11 @@ info "Executing: Delete the configuration for OpenDJ in Top Level Realm"
     -H "Priority: u=0")
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -356,7 +359,7 @@ echo
 # Description: Creates the idm-resource-server OAuth2 client.
 # -----------------------------------------------------------------------------
 function create_idm_resource_server() {
-info "Executing: Create idm-resource-server"
+task_begin "Create idm-resource-server"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -374,11 +377,11 @@ info "Executing: Create idm-resource-server"
     -d "{\"coreOAuth2ClientConfig\":{\"defaultScopes\":[],\"redirectionUris\":[],\"scopes\":[\"am-introspect-all-tokens\",\"am-introspect-all-tokens-any-realm\"],\"userpassword\":\"password\"}}")
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -392,7 +395,7 @@ echo
 # Description: Creates the idm-provisioning OAuth2 client in the Alpha realm.
 # -----------------------------------------------------------------------------
 function create_idm_provisioning() {
-info "Executing: Create idm-provisioning"
+task_begin "Create idm-provisioning"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -472,11 +475,11 @@ info "Executing: Create idm-provisioning"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -490,7 +493,7 @@ echo
 # Description: Creates the idm-admin-ui OAuth2 client in the Alpha realm.
 # -----------------------------------------------------------------------------
 function create_idm_admin_ui_alpha() {
-info "Executing: Create idm-admin-ui Alpha Realm"
+task_begin "Create idm-admin-ui Alpha Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -584,11 +587,11 @@ info "Executing: Create idm-admin-ui Alpha Realm"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -602,7 +605,7 @@ echo
 # Description: Creates the idm-admin-ui OAuth2 client in the root realm.
 # -----------------------------------------------------------------------------
 function create_idm_admin_ui_root() {
-info "Executing: Create idm-admin-ui Root Realm"
+task_begin "Create idm-admin-ui Root Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -696,11 +699,11 @@ info "Executing: Create idm-admin-ui Root Realm"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -714,7 +717,7 @@ echo
 # Description: Creates the end-user-ui OAuth2 client in the Alpha realm.
 # -----------------------------------------------------------------------------
 function create_end_user_ui_alpha() {
-info "Executing: Create end-user-ui Alpha Realm"
+task_begin "Create end-user-ui Alpha Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -802,11 +805,11 @@ info "Executing: Create end-user-ui Alpha Realm"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -820,7 +823,7 @@ echo
 # Description: Creates the end-user-ui OAuth2 client in the root realm.
 # -----------------------------------------------------------------------------
 function create_end_user_ui_root() {
-info "Executing: Create end-user-ui Root Realm"
+task_begin "Create end-user-ui Root Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -908,11 +911,11 @@ info "Executing: Create end-user-ui Root Realm"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -922,7 +925,7 @@ echo
 }
 
 function configure_idm_integration_service() {
-info "Executing: Configure IdmIntegrationService"
+task_begin "Configure IdmIntegrationService"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -939,11 +942,11 @@ info "Executing: Configure IdmIntegrationService"
     -d "{\"configurationCacheDuration\":0,\"provisioningEncryptionKeyAlias\":\"\",\"provisioningSigningKeyAlias\":\"\",\"jwtSigningCompatibilityMode\":false,\"provisioningEncryptionAlgorithm\":\"\",\"idmDeploymentPath\":\"openidm\",\"idmDeploymentUrl\":\"http://${IDM_HOSTNAME}:${BOOT_PORT_HTTP}\",\"idmProvisioningClient\":\"idm-provisioning\",\"provisioningSigningAlgorithm\":\"\",\"provisioningEncryptionMethod\":\"\",\"useInternalOAuth2Provider\":false,\"enabled\":true,\"provisioningClientScopes\":[\"fr:idm:*\"],\"_id\":\"\",\"_type\":{\"_id\":\"idm-integration\",\"name\":\"IdmIntegrationService\",\"collection\":false}}")
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -957,7 +960,7 @@ echo
 # Description: Configures the validation service in the root realm.
 # -----------------------------------------------------------------------------
 function configure_validation_service_root() {
-info "Executing: Configure Validation Service Root Realm"
+task_begin "Configure Validation Service Root Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -987,11 +990,11 @@ info "Executing: Configure Validation Service Root Realm"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1005,7 +1008,7 @@ echo
 # Description: Configures the validation service in the Alpha realm.
 # -----------------------------------------------------------------------------
 function configure_validation_service_alpha() {
-info "Executing: Configure Validation Service Alpha Realm"
+task_begin "Configure Validation Service Alpha Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1035,11 +1038,11 @@ info "Executing: Configure Validation Service Alpha Realm"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1053,7 +1056,7 @@ echo
 # Description: Creates the CORS service configuration.
 # -----------------------------------------------------------------------------
 function create_cors_service() {
-info "Executing: Create CORS Service"
+task_begin "Create CORS Service"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1102,11 +1105,11 @@ info "Executing: Create CORS Service"
   }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1120,7 +1123,7 @@ echo
 # Description: Sets the external login page URL in the root realm.
 # -----------------------------------------------------------------------------
 function set_external_login_root() {
-info "Executing: Set External Login Page URL Root Realm"
+task_begin "Set External Login Page URL Root Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1148,11 +1151,11 @@ info "Executing: Set External Login Page URL Root Realm"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1166,7 +1169,7 @@ echo
 # Description: Sets the external login page URL in the Alpha realm.
 # -----------------------------------------------------------------------------
 function set_external_login_alpha() {
-info "Executing: Set External Login Page URL Alpha Realm"
+task_begin "Set External Login Page URL Alpha Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1194,11 +1197,11 @@ info "Executing: Set External Login Page URL Alpha Realm"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1212,7 +1215,7 @@ echo
 # Description: Maps self-service trees in the Alpha realm.
 # -----------------------------------------------------------------------------
 function map_self_service_trees() {
-info "Executing: Map Self Service Trees"
+task_begin "Map Self Service Trees"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1235,11 +1238,11 @@ info "Executing: Map Self Service Trees"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1253,7 +1256,7 @@ echo
 # Description: Sets the AM cookie domain for the platform.
 # -----------------------------------------------------------------------------
 function set_am_cookie_domain() {
-info "Executing: Set AM Cookie Domain for platform"
+task_begin "Set AM Cookie Domain for platform"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1281,11 +1284,11 @@ info "Executing: Set AM Cookie Domain for platform"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1299,7 +1302,7 @@ echo
 # Description: Creates the base URL service in the root realm.
 # -----------------------------------------------------------------------------
 function create_base_url_service() {
-info "Executing: Create Base-Url Service"
+task_begin "Create Base-Url Service"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1316,11 +1319,11 @@ info "Executing: Create Base-Url Service"
     -d "{\"extensionClassName\":\"\"}")
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1334,7 +1337,7 @@ echo
 # Description: Configures the base URL service in the root realm.
 # -----------------------------------------------------------------------------
 function configure_base_url_service() {
-info "Executing: Configure Base-URL Service"
+task_begin "Configure Base-URL Service"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1362,11 +1365,11 @@ info "Executing: Configure Base-URL Service"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1380,7 +1383,7 @@ echo
 # Description: Creates the base URL service in the Alpha realm.
 # -----------------------------------------------------------------------------
 function create_base_url_service_alpha() {
-info "Executing: Create Base-Url Service Alpha"
+task_begin "Create Base-Url Service Alpha"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1397,11 +1400,11 @@ info "Executing: Create Base-Url Service Alpha"
     -d "{\"extensionClassName\":\"\"}")
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1415,7 +1418,7 @@ echo
 # Description: Configures the base URL service in the Alpha realm.
 # -----------------------------------------------------------------------------
 function configure_base_url_service_alpha() {
-info "Executing: Configure Base-URL Service Alpha"
+task_begin "Configure Base-URL Service Alpha"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1443,11 +1446,11 @@ info "Executing: Configure Base-URL Service Alpha"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1461,7 +1464,7 @@ echo
 # Description: Creates the OAuth2/OIDC service in the root realm.
 # -----------------------------------------------------------------------------
 function create_oauth_oidc_root() {
-info "Executing: Create OAuth/OIDC Service in Root Realm"
+task_begin "Create OAuth/OIDC Service in Root Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1497,11 +1500,11 @@ info "Executing: Create OAuth/OIDC Service in Root Realm"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1515,7 +1518,7 @@ echo
 # Description: Creates the PingGateway site configuration.
 # -----------------------------------------------------------------------------
 function create_ping_gateway_site() {
-info "Executing: Create PingGateway Site"
+task_begin "Create PingGateway Site"
 
   RESPONSE_FILE=$(mktemp)
   STATUS=$(curl -s -X POST \
@@ -1528,9 +1531,9 @@ info "Executing: Create PingGateway Site"
     -d "{\"url\":\"https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}\",\"secondaryURLs\":[\"http://${AM_HOSTNAME}:${TOMCAT_HTTP_PORT}\"],\"_id\":\"PingGateway\"}")
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
     cat "$RESPONSE_FILE"
 echo
   fi
@@ -1542,7 +1545,7 @@ echo
 # Description: Assigns the AM server to the PingGateway site and enables debug logging.
 # -----------------------------------------------------------------------------
 function configure_server_site() {
-info "Executing: Configure Server to use PingGateway Site and enable debug logging"
+task_begin "Configure Server to use PingGateway Site and enable debug logging"
 
   RESPONSE_FILE=$(mktemp)
   STATUS=$(curl -s -X PUT \
@@ -1555,9 +1558,9 @@ info "Executing: Configure Server to use PingGateway Site and enable debug loggi
     -d "{\"amconfig.header.site\":{\"singleChoiceSite\":\"PingGateway\"},\"amconfig.header.installdir\":{\"com.iplanet.services.configpath\":{\"value\":\"${AM_DIR}\",\"inherited\":false},\"com.iplanet.am.locale\":{\"value\":\"en_US\",\"inherited\":false},\"com.sun.identity.client.notification.url\":{\"value\":\"%SERVER_PROTO%://%SERVER_HOST%:%SERVER_PORT%/%SERVER_URI%/notificationservice\",\"inherited\":true},\"com.iplanet.am.util.xml.validating\":{\"value\":\"off\",\"inherited\":true}},\"amconfig.header.debug\":{\"com.iplanet.services.debug.level\":{\"value\":\"error\",\"inherited\":false},\"com.sun.services.debug.mergeall\":{\"value\":\"off\",\"inherited\":false},\"com.iplanet.services.debug.directory\":{\"value\":\"%BASE_DIR%/var/debug\",\"inherited\":true}},\"amconfig.header.mailserver\":{\"com.iplanet.am.smtphost\":{\"value\":\"localhost\",\"inherited\":true},\"com.iplanet.am.smtpport\":{\"value\":\"25\",\"inherited\":true}}}")
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
     cat "$RESPONSE_FILE"
 echo
   fi
@@ -1569,7 +1572,7 @@ echo
 # Description: Creates the OAuth2/OIDC service in the Alpha realm.
 # -----------------------------------------------------------------------------
 function create_oauth_oidc_alpha() {
-info "Executing: Create OAuth/OIDC Service in Alpha Realm"
+task_begin "Create OAuth/OIDC Service in Alpha Realm"
 
 
   RESPONSE_FILE=$(mktemp)
@@ -1603,11 +1606,11 @@ info "Executing: Create OAuth/OIDC Service in Alpha Realm"
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: HTTP $STATUS"
+task_end ok
 
 
   else
-error "Failure: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
 
 
     cat "$RESPONSE_FILE"
@@ -1720,7 +1723,7 @@ for kind, ntype, nid, body in items:
 #              for IG CDSSO integration (CrossDomainSingleSignOnFilter).
 # -----------------------------------------------------------------------------
 function create_igagent() {
-info "Executing: Create igagent IdentityGatewayAgent in Alpha Realm"
+task_begin "Create igagent IdentityGatewayAgent in Alpha Realm"
 
   # Step 1: Create the IG agent with initial password
   RESPONSE_FILE=$(mktemp)
@@ -1737,9 +1740,9 @@ info "Executing: Create igagent IdentityGatewayAgent in Alpha Realm"
     -d '{"igTokenIntrospection":"Realm_Subs","secretLabelIdentifier":null,"userpassword":"'"$DEFAULT_PASSWORD"'"}')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: igagent created (HTTP $STATUS)"
+task_end ok
   else
-error "Failure creating igagent: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
     cat "$RESPONSE_FILE"
 echo
     rm "$RESPONSE_FILE"
@@ -1792,9 +1795,9 @@ echo
 }')
 
   if [ "$STATUS" == "200" ] || [ "$STATUS" == "201" ]; then
-success "Success: igagent configured (HTTP $STATUS)"
+task_end ok
   else
-error "Failure configuring igagent: HTTP $STATUS"
+task_end fail "HTTP $STATUS"
     cat "$RESPONSE_FILE"
 echo
   fi
@@ -1804,6 +1807,8 @@ echo
 # ==========================
 # Main execution sequence
 # ==========================
+task_reset
+section "Configuring AM via REST API"
 am_admin_login
 #create_alpha_realm
 configure_alpha_realm_repo
@@ -1832,4 +1837,4 @@ create_base_url_service
 configure_base_url_service
 create_base_url_service_alpha
 configure_base_url_service_alpha
-success "All requests executed."
+task_summary

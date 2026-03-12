@@ -10,13 +10,16 @@ set -euo pipefail
 # Load environment variables
 source ./platformconfig.env
 
-# -----------------------------------------------------------------------------
-# Enhanced logging functions
-# -----------------------------------------------------------------------------
-function info()    { echo -e "[$(date '+%H:%M:%S')] \033[1;34m[INFO]\033[0m  $*"; }
-function success() { echo -e "[$(date '+%H:%M:%S')] \033[1;32m[✔]\033[0m     $*"; }
-function warning() { echo -e "[$(date '+%H:%M:%S')] \033[1;33m[⚠]\033[0m     $*"; }
-function error()   { echo -e "[$(date '+%H:%M:%S')] \033[1;31m[✖]\033[0m     $*"; }
+# Load shared logging library
+_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+if [[ -f "${_LIB_DIR}/logging.sh" ]]; then
+    source "${_LIB_DIR}/logging.sh"
+else
+    info()    { echo "[INFO]  $*"; }
+    success() { echo "[OK]    $*"; }
+    warning() { echo "[WARN]  $*"; }
+    error()   { echo "[ERROR] $*"; }
+fi
 
 # ==========================
 # Dynamic file detection
@@ -616,10 +619,9 @@ function verify_idm_endpoints() {
 # Main installation function
 # -----------------------------------------------------------------------------
 function main() {
-    info "===== Starting IDM Installation ====="
+    banner "PingIDM Installation"
     info "IDM URL: http://$IDM_HOSTNAME:$BOOT_PORT_HTTP"
     info "Installation time: $(date)"
-    echo
     
     # Pre-installation checks
     validate_prerequisites
@@ -646,7 +648,7 @@ function main() {
     
     # Summary
     echo
-    success "===== IDM Installation Complete ====="
+    banner "PingIDM Installation Complete"
     info "Access points:"
     echo "  - Admin UI: http://$IDM_HOSTNAME:$BOOT_PORT_HTTP/admin/"
     echo "  - Self Service: http://$IDM_HOSTNAME:$BOOT_PORT_HTTP/ui/"

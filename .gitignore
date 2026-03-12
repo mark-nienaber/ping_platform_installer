@@ -4,3 +4,4 @@ node_modules
 package-lock.json
 software/
 old-software/
+*.code-workspace

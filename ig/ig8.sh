@@ -10,13 +10,16 @@ set -euo pipefail
 # Load environment variables
 source ./platformconfig.env
 
-# -----------------------------------------------------------------------------
-# Enhanced logging functions
-# -----------------------------------------------------------------------------
-function info()    { echo -e "[$(date '+%H:%M:%S')] \033[1;34m[INFO]\033[0m  $*"; }
-function success() { echo -e "[$(date '+%H:%M:%S')] \033[1;32m[✔]\033[0m     $*"; }
-function warning() { echo -e "[$(date '+%H:%M:%S')] \033[1;33m[⚠]\033[0m     $*"; }
-function error()   { echo -e "[$(date '+%H:%M:%S')] \033[1;31m[✖]\033[0m     $*"; }
+# Load shared logging library
+_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+if [[ -f "${_LIB_DIR}/logging.sh" ]]; then
+    source "${_LIB_DIR}/logging.sh"
+else
+    info()    { echo "[INFO]  $*"; }
+    success() { echo "[OK]    $*"; }
+    warning() { echo "[WARN]  $*"; }
+    error()   { echo "[ERROR] $*"; }
+fi
 
 # ==========================
 # Dynamic file detection
@@ -792,7 +795,7 @@ function verify_ig_health() {
 # -----------------------------------------------------------------------------
 function show_ready() {
     echo
-    success "===== PingGateway Installation Complete ====="
+    banner "PingGateway Installation Complete"
     info "IG is ready and listening on:"
     echo "  • HTTP:  http://$IG_HOSTNAME:$IG_HTTP_PORT"
     echo "  • HTTPS: https://$IG_HOSTNAME:$IG_HTTPS_PORT"
@@ -818,10 +821,9 @@ function show_ready() {
 # Main execution
 # -----------------------------------------------------------------------------
 function main() {
-    info "===== Starting PingGateway Installation ====="
+    banner "PingGateway Installation"
     info "IG ZIP: $(basename "$IG_ZIP")"
     info "Installation time: $(date)"
-    echo
     
     # Validate prerequisites
     validate_prerequisites

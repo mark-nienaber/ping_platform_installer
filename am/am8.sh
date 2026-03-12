@@ -10,13 +10,16 @@ set -euo pipefail
 # Load environment variables
 source ./platformconfig.env
 
-# -----------------------------------------------------------------------------
-# Enhanced logging functions with timestamps
-# -----------------------------------------------------------------------------
-function info()    { echo -e "[$(date '+%H:%M:%S')] \033[1;34m[INFO]\033[0m  $*"; }
-function success() { echo -e "[$(date '+%H:%M:%S')] \033[1;32m[✔]\033[0m     $*"; }
-function warning() { echo -e "[$(date '+%H:%M:%S')] \033[1;33m[⚠]\033[0m     $*"; }
-function error()   { echo -e "[$(date '+%H:%M:%S')] \033[1;31m[✖]\033[0m     $*"; }
+# Load shared logging library
+_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+if [[ -f "${_LIB_DIR}/logging.sh" ]]; then
+    source "${_LIB_DIR}/logging.sh"
+else
+    info()    { echo "[INFO]  $*"; }
+    success() { echo "[OK]    $*"; }
+    warning() { echo "[WARN]  $*"; }
+    error()   { echo "[ERROR] $*"; }
+fi
 
 # ==========================
 # Dynamic file detection
@@ -476,11 +479,10 @@ EOF
 # Main installation function
 # -----------------------------------------------------------------------------
 function main() {
-    info "===== Starting AM Installation ====="
+    banner "PingAM Installation"
     info "AM WAR: $(basename "$AM_WAR")"
     info "Amster ZIP: $(basename "$AMSTER_ZIP")"
     info "Installation time: $(date)"
-    echo
 
     # Validate prerequisites
     validate_prerequisites
@@ -533,7 +535,7 @@ function main() {
 
     # Final summary
     echo
-    success "===== AM Installation Complete ====="
+    banner "PingAM Installation Complete"
     info "Configuration mode: DS-based Configuration"
     info "AM Directory: $AM_DIR"
     echo
