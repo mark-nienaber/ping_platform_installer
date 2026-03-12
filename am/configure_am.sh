@@ -1617,6 +1617,104 @@ echo
 }
 
 # -----------------------------------------------------------------------------
+# Function: configure_alpha_agent_journey
+# Description: WORKAROUND - Imports the Agent journey into the Alpha realm from
+#              a saved root realm export (am/misc/Agent-journey-root-realm-export.json).
+#              AM's default Alpha Agent tree is missing the PageNode fallback that
+#              IG needs for agent authentication (ZeroPageLogin probe -> PageNode
+#              fallback -> AgentDataStoreDecision). The root realm has the correct
+#              structure but alpha's default does not, so we overwrite it.
+# -----------------------------------------------------------------------------
+function configure_alpha_agent_journey() {
+  info "Executing: Import Agent journey into Alpha realm (workaround for missing PageNode)"
+
+  local EXPORT_FILE="${SCRIPT_DIR}/am/misc/Agent-journey-root-realm-export.json"
+  if [ ! -f "$EXPORT_FILE" ]; then
+    error "Agent journey export file not found: $EXPORT_FILE"
+    return 1
+  fi
+
+  local API_HEADERS=(-H "Accept: application/json" -H "Content-Type: application/json" \
+    -H "Accept-API-Version: protocol=2.1,resource=1.0" -H "Cookie: iPlanetDirectoryPro=$ADMIN_TOKEN")
+  local ALPHA_BASE="${HOST}/${AM_CONTEXT}/json/realms/root/realms/alpha/realm-config/authentication/authenticationtrees"
+
+  # Parse the export file using python3
+  local IMPORT_SCRIPT='
+import json, sys
+
+export = json.load(open(sys.argv[1]))
+agent = export["trees"]["Agent"]
+
+# Collect items to import in order: innerNodes first, then nodes (non-Page before Page), then tree
+items = []
+
+# Inner nodes (PageNode children - must exist before PageNode)
+for nid, nconfig in agent.get("innerNodes", {}).items():
+    node_type = nconfig["_type"]["_id"]
+    body = {k: v for k, v in nconfig.items() if k not in ("_rev", "_type", "_outcomes")}
+    items.append(("innerNode", node_type, nid, json.dumps(body)))
+
+# Regular nodes - non-PageNodes first
+for nid, nconfig in agent.get("nodes", {}).items():
+    node_type = nconfig["_type"]["_id"]
+    if node_type != "PageNode":
+        body = {k: v for k, v in nconfig.items() if k not in ("_rev", "_type", "_outcomes")}
+        items.append(("node", node_type, nid, json.dumps(body)))
+
+# PageNodes last (reference inner nodes)
+for nid, nconfig in agent.get("nodes", {}).items():
+    node_type = nconfig["_type"]["_id"]
+    if node_type == "PageNode":
+        body = {k: v for k, v in nconfig.items() if k not in ("_rev", "_type", "_outcomes")}
+        items.append(("node", node_type, nid, json.dumps(body)))
+
+# Tree structure
+tree = agent["tree"]
+tree_body = {
+    "_id": tree["_id"],
+    "entryNodeId": tree["entryNodeId"],
+    "enabled": tree.get("enabled", True),
+    "nodes": tree["nodes"]
+}
+items.append(("tree", "Agent", "Agent", json.dumps(tree_body)))
+
+for kind, ntype, nid, body in items:
+    print(f"{kind}\t{ntype}\t{nid}\t{body}")
+'
+
+  # Import inner nodes, nodes, then tree (PUT without If-Match works for create and update)
+  info "  Importing nodes and tree into alpha realm..."
+
+  while IFS=$'\t' read -r kind node_type node_id body; do
+    local url
+    case "$kind" in
+      innerNode|node) url="${ALPHA_BASE}/nodes/${node_type}/${node_id}" ;;
+      tree)           url="${ALPHA_BASE}/trees/${node_id}" ;;
+    esac
+
+    RESPONSE_FILE=$(mktemp)
+    STATUS=$(curl -s -X PUT \
+      -o "$RESPONSE_FILE" \
+      -w "%{http_code}" \
+      "$url" \
+      "${API_HEADERS[@]}" \
+      -d "$body")
+
+    if [ "$STATUS" != "200" ] && [ "$STATUS" != "201" ]; then
+      error "Failed to import ${kind} ${node_type}/${node_id} (HTTP $STATUS)"
+      cat "$RESPONSE_FILE"
+      echo
+      rm "$RESPONSE_FILE"
+      return 1
+    fi
+    info "    Imported ${kind}: ${node_type}/${node_id} (HTTP $STATUS)"
+    rm "$RESPONSE_FILE"
+  done < <(python3 -c "$IMPORT_SCRIPT" "$EXPORT_FILE")
+
+  success "Success: Agent journey imported into Alpha realm"
+}
+
+# -----------------------------------------------------------------------------
 # Function: create_igagent
 # Description: Creates the igagent IdentityGatewayAgent in the Alpha realm
 #              for IG CDSSO integration (CrossDomainSingleSignOnFilter).
@@ -1663,7 +1761,7 @@ echo
     -H "Cookie: iPlanetDirectoryPro=$ADMIN_TOKEN" \
     -d '{
     "_id": "igagent",
-    "userpassword": null,
+    "userpassword": "'"$DEFAULT_PASSWORD"'",
     "secretLabelIdentifier": {
         "inherited": false,
         "value": null
@@ -1720,6 +1818,7 @@ create_idm_admin_ui_alpha
 create_idm_admin_ui_root
 create_end_user_ui_alpha
 create_end_user_ui_root
+configure_alpha_agent_journey || info "Agent journey clone failed (non-fatal) - will need manual fix"
 create_igagent
 configure_idm_integration_service
 configure_validation_service_root

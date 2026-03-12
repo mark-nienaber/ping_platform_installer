@@ -1,0 +1,166 @@
+{
+  "meta": {
+    "origin": "https://platform.example.com:9443/platform-ui/?realm=root#/journeys/Agent",
+    "exportedBy": "No Email",
+    "exportDate": "2026-03-11T23:23:57.216Z",
+    "exportTool": "platform-admin ui tree export",
+    "exportToolVersion": "1.0",
+    "treesSelectedForExport": [
+      "Agent"
+    ],
+    "innerTreesIncluded": []
+  },
+  "trees": {
+    "Agent": {
+      "tree": {
+        "_id": "Agent",
+        "_rev": "-1279864660",
+        "identityResource": "null",
+        "innerTreeOnly": false,
+        "entryNodeId": "e4da3b7f-bbce-3345-9777-2b0674a318d5",
+        "description": "null",
+        "noSession": false,
+        "mustRun": false,
+        "enabled": true,
+        "uiConfig": {},
+        "nodes": {
+          "e4da3b7f-bbce-3345-9777-2b0674a318d5": {
+            "displayName": "Zero Page Login Collector",
+            "nodeType": "ZeroPageLoginNode",
+            "connections": {
+              "true": "a87ff679-a2f3-371d-9181-a67b7542122c",
+              "false": "56e0ecc5-16d7-4cbd-abdf-8e5bf11a4b4e"
+            }
+          },
+          "56e0ecc5-16d7-4cbd-abdf-8e5bf11a4b4e": {
+            "displayName": "Page Node",
+            "nodeType": "PageNode",
+            "connections": {
+              "outcome": "a87ff679-a2f3-371d-9181-a67b7542122c"
+            }
+          },
+          "a87ff679-a2f3-371d-9181-a67b7542122c": {
+            "displayName": "Agent Data Store Decision",
+            "nodeType": "AgentDataStoreDecisionNode",
+            "connections": {
+              "true": "70e691a5-1e33-4ac3-a356-e7b6d60d92e0",
+              "false": "e301438c-0bd0-429c-ab0c-66126501069a"
+            }
+          }
+        }
+      },
+      "nodes": {
+        "e4da3b7f-bbce-3345-9777-2b0674a318d5": {
+          "_id": "e4da3b7f-bbce-3345-9777-2b0674a318d5",
+          "_rev": "482303273",
+          "passwordHeader": "X-OpenAM-Password",
+          "referrerWhiteList": [],
+          "allowWithoutReferer": true,
+          "usernameHeader": "X-OpenAM-Username",
+          "_type": {
+            "_id": "ZeroPageLoginNode",
+            "name": "Zero Page Login Collector",
+            "collection": true
+          },
+          "_outcomes": [
+            {
+              "id": "true",
+              "displayName": "Has Credentials"
+            },
+            {
+              "id": "false",
+              "displayName": "No Credentials"
+            }
+          ]
+        },
+        "56e0ecc5-16d7-4cbd-abdf-8e5bf11a4b4e": {
+          "_id": "56e0ecc5-16d7-4cbd-abdf-8e5bf11a4b4e",
+          "_rev": "-1016465550",
+          "nodes": [
+            {
+              "_id": "6c40132d-c3a5-492e-86b6-23f7978c8d47",
+              "nodeType": "UsernameCollectorNode",
+              "displayName": "User Name Collector"
+            },
+            {
+              "_id": "5494a939-cb47-44c2-b667-d6db0a9f2d55",
+              "nodeType": "PasswordCollectorNode",
+              "displayName": "Password Collector"
+            }
+          ],
+          "stage": "null",
+          "pageDescription": {},
+          "pageHeader": {},
+          "_type": {
+            "_id": "PageNode",
+            "name": "Page Node",
+            "collection": true
+          },
+          "_outcomes": [
+            {
+              "id": "outcome",
+              "displayName": "Outcome"
+            }
+          ]
+        },
+        "a87ff679-a2f3-371d-9181-a67b7542122c": {
+          "_id": "a87ff679-a2f3-371d-9181-a67b7542122c",
+          "_rev": "1036485453",
+          "_type": {
+            "_id": "AgentDataStoreDecisionNode",
+            "name": "Agent Data Store Decision",
+            "collection": true
+          },
+          "_outcomes": [
+            {
+              "id": "true",
+              "displayName": "True"
+            },
+            {
+              "id": "false",
+              "displayName": "False"
+            }
+          ]
+        }
+      },
+      "innerNodes": {
+        "6c40132d-c3a5-492e-86b6-23f7978c8d47": {
+          "_id": "6c40132d-c3a5-492e-86b6-23f7978c8d47",
+          "_rev": "1814594896",
+          "_type": {
+            "_id": "UsernameCollectorNode",
+            "name": "Username Collector",
+            "collection": true
+          },
+          "_outcomes": [
+            {
+              "id": "outcome",
+              "displayName": "Outcome"
+            }
+          ]
+        },
+        "5494a939-cb47-44c2-b667-d6db0a9f2d55": {
+          "_id": "5494a939-cb47-44c2-b667-d6db0a9f2d55",
+          "_rev": "276197653",
+          "_type": {
+            "_id": "PasswordCollectorNode",
+            "name": "Password Collector",
+            "collection": true
+          },
+          "_outcomes": [
+            {
+              "id": "outcome",
+              "displayName": "Outcome"
+            }
+          ]
+        }
+      },
+      "scripts": {},
+      "emailTemplates": {},
+      "socialIdentityProviders": {},
+      "themes": [],
+      "saml2Entities": {},
+      "circlesOfTrust": {}
+    }
+  }
+}

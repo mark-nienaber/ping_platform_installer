@@ -10,36 +10,16 @@ set -euo pipefail
 # -----------------------------------------------------------------------------
 # Load central configuration
 # -----------------------------------------------------------------------------
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
-# Source platformconfig.env (try from project root, then from current dir)
-if [[ -f "${PROJECT_DIR}/platformconfig.env" ]]; then
-    source "${PROJECT_DIR}/platformconfig.env"
-elif [[ -f "./platformconfig.env" ]]; then
-    source "./platformconfig.env"
-else
-    echo "ERROR: platformconfig.env not found. Run from project root directory."
-    exit 1
-fi
+# Load environment variables
+source ./platformconfig.env
 
-# Use centralized variables from platformconfig.env (with fallback defaults)
-PAZ_DIR="${PAZ_DIR:-${BASE_INSTALL_DIR}/pingauthorize}"
-PAP_DIR="${PAP_DIR:-${BASE_INSTALL_DIR}/pingauthorize-pap}"
-SOFTWARE_DIR="${PAZ_SOFTWARE_DIR:-${PROJECT_DIR}/software/paz}"
-LICENSE_FILE="${PAZ_LICENSE_FILE:-${SOFTWARE_DIR}/PingAuthorize.lic}"
-PAZ_HOSTNAME="${PAZ_HOSTNAME:-paz.example.com}"
-PAP_HOSTNAME="${PAP_HOSTNAME:-pap.example.com}"
-PAZ_HTTPS_PORT="${PAZ_HTTPS_PORT:-7443}"
-PAZ_LDAP_PORT="${PAZ_LDAP_PORT:-7389}"
-PAZ_LDAPS_PORT="${PAZ_LDAPS_PORT:-7636}"
-PAP_PORT="${PAP_PORT:-8445}"
-PAP_ADMIN_PORT="${PAP_ADMIN_PORT:-8446}"
-ROOT_USER_DN="${PAZ_ROOT_USER_DN:-cn=Directory Manager}"
-ROOT_USER_PASSWORD="${PAZ_ROOT_USER_PASSWORD:-${DS_ADMIN_PASSWORD:-password}}"
-PAP_ADMIN_USERNAME="${PAP_ADMIN_USERNAME:-admin}"
-PAP_ADMIN_PASSWORD="${PAP_ADMIN_PASSWORD:-password123}"
-DECISION_POINT_SHARED_SECRET="${PAZ_DECISION_POINT_SHARED_SECRET:-pingauthorize}"
+# Short aliases for PAZ variables from platformconfig.env
+SOFTWARE_DIR="${PAZ_SOFTWARE_DIR}"
+LICENSE_FILE="${PAZ_LICENSE_FILE}"
+ROOT_USER_DN="${PAZ_ROOT_USER_DN}"
+ROOT_USER_PASSWORD="${PAZ_ROOT_USER_PASSWORD}"
+DECISION_POINT_SHARED_SECRET="${PAZ_DECISION_POINT_SHARED_SECRET}"
 
 # -----------------------------------------------------------------------------
 # Logging functions
@@ -235,7 +215,24 @@ function install_pingauthorize_server() {
     echo -n "$ROOT_USER_PASSWORD" > "$password_file"
     chmod 600 "$password_file"
 
-    # Run setup
+    # Generate self-signed cert with proper SAN for PAZ hostname
+    info "Generating self-signed certificate with SAN for ${PAZ_HOSTNAME}..."
+    local paz_key_file="/tmp/paz-server-key.pem"
+    local paz_cert_file="/tmp/paz-server-cert.pem"
+    openssl req -x509 -newkey rsa:2048 -nodes \
+        -keyout "$paz_key_file" \
+        -out "$paz_cert_file" \
+        -days 365 \
+        -subj "/CN=${PAZ_HOSTNAME}" \
+        -addext "subjectAltName=DNS:${PAZ_HOSTNAME},DNS:localhost,IP:127.0.0.1" 2>/dev/null
+    if [[ ! -s "$paz_cert_file" ]] || [[ ! -s "$paz_key_file" ]]; then
+        error "Failed to generate PAZ server certificate"
+        rm -f "$password_file" "$paz_key_file" "$paz_cert_file"
+        return 1
+    fi
+    success "PAZ server certificate generated (SAN: ${PAZ_HOSTNAME})"
+
+    # Run setup with generated cert
     info "Running PingAuthorize Server setup..."
     cd "$PAZ_DIR"
 
@@ -249,18 +246,19 @@ function install_pingauthorize_server() {
         --ldapPort "$PAZ_LDAP_PORT" \
         --ldapsPort "$PAZ_LDAPS_PORT" \
         --httpsPort "$PAZ_HTTPS_PORT" \
-        --generateSelfSignedCertificate \
+        --certificateChainPEMFile "$paz_cert_file" \
+        --certificatePrivateKeyPEMFile "$paz_key_file" \
         --instanceName "pingauthorize1" \
         --location "Local" \
         --allowWeakRootUserPassword 2>&1 | tee /tmp/paz-setup.log; then
         success "PingAuthorize Server setup completed"
     else
         error "PingAuthorize Server setup failed - check /tmp/paz-setup.log"
-        rm -f "$password_file"
+        rm -f "$password_file" "$paz_key_file" "$paz_cert_file"
         return 1
     fi
 
-    rm -f "$password_file"
+    rm -f "$password_file" "$paz_key_file" "$paz_cert_file"
 
     # Check if server is already running (setup may have started it)
     if pgrep -f "pingauthorize.*${PAZ_DIR}" &>/dev/null || \
@@ -417,13 +415,13 @@ function export_paz_cert_to_ig_truststore() {
     fi
     info "JVM cacerts: $jvm_cacerts"
 
-    # Remove existing PAZ cert alias if present
-    keytool -delete -keystore "$jvm_cacerts" \
+    # Remove existing PAZ cert alias if present (use sudo for system cacerts)
+    sudo keytool -delete -cacerts \
         -storepass changeit \
         -alias "paz-server-cert" 2>/dev/null || true
 
-    # Import the PAZ cert
-    if keytool -importcert -keystore "$jvm_cacerts" \
+    # Import the PAZ cert (use sudo and -cacerts for system cacerts)
+    if sudo keytool -importcert -cacerts \
         -storepass changeit \
         -alias "paz-server-cert" \
         -file "$paz_cert_file" \
@@ -436,7 +434,7 @@ function export_paz_cert_to_ig_truststore() {
     fi
 
     # Verify import
-    if keytool -list -keystore "$jvm_cacerts" -storepass changeit -alias "paz-server-cert" >/dev/null 2>&1; then
+    if keytool -list -cacerts -storepass changeit -alias "paz-server-cert" >/dev/null 2>&1; then
         success "PAZ certificate verified in JVM cacerts"
     else
         error "PAZ certificate not found in cacerts after import"
@@ -446,83 +444,6 @@ function export_paz_cert_to_ig_truststore() {
     info "NOTE: Restart IG after this step for the certificate to take effect"
 }
 
-# -----------------------------------------------------------------------------
-# Deploy PAZ-dependent IG routes and Groovy scripts
-# -----------------------------------------------------------------------------
-function deploy_ig_pdp_routes() {
-    info "Deploying PAZ-dependent IG routes and scripts..."
-
-    local route_src="${SCRIPT_DIR}/ig-routes"
-    local script_src="${SCRIPT_DIR}/ig-scripts"
-    local ig_routes="${IG_ROUTES:-${HOME}/.openig/config/routes}"
-    local ig_scripts="${IG_CFG_DIR:-${HOME}/.openig}/config/scripts/groovy"
-
-    # Verify IG config directory exists
-    if [[ ! -d "${IG_CONFIG:-${HOME}/.openig/config}" ]]; then
-        warning "IG config directory not found - is PingGateway installed?"
-        warning "Skipping PAZ route deployment"
-        return 0
-    fi
-
-    # Deploy routes
-    if [[ -d "$route_src" ]]; then
-        mkdir -p "$ig_routes"
-        local route_count=0
-
-        shopt -s nullglob
-        for file in "$route_src"/*.json; do
-            local route_name=$(basename "$file")
-            if cp "$file" "$ig_routes/"; then
-                # Replace placeholders
-                local deployed="${ig_routes}/${route_name}"
-                sed -i "s|{{AM_HOSTNAME}}|${AM_HOSTNAME:-am.example.com}|g" "$deployed"
-                sed -i "s|{{TOMCAT_HTTP_PORT}}|${TOMCAT_HTTP_PORT:-8081}|g" "$deployed"
-                sed -i "s|{{AM_CONTEXT}}|${AM_CONTEXT:-am}|g" "$deployed"
-                sed -i "s|{{PLATFORM_HOSTNAME}}|${PLATFORM_HOSTNAME:-platform.example.com}|g" "$deployed"
-                sed -i "s|{{IG_HTTPS_PORT}}|${IG_HTTPS_PORT:-9443}|g" "$deployed"
-                sed -i "s|{{APP_HOSTNAME}}|${APP_HOSTNAME:-app.example.com}|g" "$deployed"
-                sed -i "s|{{IG_SAMPLE_APP_HTTP_PORT}}|${IG_SAMPLE_APP_HTTP_PORT:-4001}|g" "$deployed"
-                sed -i "s|{{PAZ_HOSTNAME}}|${PAZ_HOSTNAME:-paz.example.com}|g" "$deployed"
-                sed -i "s|{{PAZ_HTTPS_PORT}}|${PAZ_HTTPS_PORT:-7443}|g" "$deployed"
-                success "Route deployed: $route_name"
-                route_count=$((route_count + 1))
-            else
-                error "Failed to deploy route: $route_name"
-            fi
-        done
-        shopt -u nullglob
-
-        if [[ $route_count -gt 0 ]]; then
-            success "Deployed $route_count PAZ routes to $ig_routes"
-        fi
-    else
-        warning "No PAZ routes directory found: $route_src"
-    fi
-
-    # Deploy Groovy scripts
-    if [[ -d "$script_src" ]]; then
-        mkdir -p "$ig_scripts"
-        local script_count=0
-
-        shopt -s nullglob
-        for file in "$script_src"/*.groovy; do
-            local script_name=$(basename "$file")
-            if cp "$file" "$ig_scripts/"; then
-                success "Groovy script deployed: $script_name"
-                script_count=$((script_count + 1))
-            else
-                error "Failed to deploy Groovy script: $script_name"
-            fi
-        done
-        shopt -u nullglob
-
-        if [[ $script_count -gt 0 ]]; then
-            success "Deployed $script_count Groovy scripts to $ig_scripts"
-        fi
-    else
-        warning "No PAZ scripts directory found: $script_src"
-    fi
-}
 
 # -----------------------------------------------------------------------------
 # Configure PAS to use PAP (requires both to be running)
@@ -650,7 +571,7 @@ function main() {
     echo
 
     # Change to project directory
-    cd "$PROJECT_DIR"
+    cd "$SCRIPT_DIR"
 
     # Detect software files
     detect_software_files
@@ -666,9 +587,6 @@ function main() {
 
     # Export PAZ cert into IG's JVM truststore
     export_paz_cert_to_ig_truststore
-
-    # Deploy PAZ-dependent IG routes and Groovy scripts
-    deploy_ig_pdp_routes
 
     # Install Policy Editor
     install_policy_editor

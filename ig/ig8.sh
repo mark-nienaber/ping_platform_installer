@@ -543,11 +543,14 @@ function copy_ig_files() {
     fi
 
     # Deploy env.sh for IG agent secrets
+    # IG start.sh looks for env.sh at ${INSTANCE_DIR}/bin/env.sh
     local env_src="$src_dir/env.sh"
+    local env_dest="$IG_CFG_DIR/bin/env.sh"
     if [[ -f "$env_src" ]]; then
-        if cp "$env_src" "$IG_CFG_DIR/env.sh"; then
-            chmod 600 "$IG_CFG_DIR/env.sh"
-            success "env.sh deployed for agent secrets"
+        mkdir -p "$IG_CFG_DIR/bin"
+        if cp "$env_src" "$env_dest"; then
+            chmod 600 "$env_dest"
+            success "env.sh deployed to $env_dest"
         else
             error "Failed to copy env.sh"
         fi
@@ -619,11 +622,15 @@ function start_ig() {
     export IG_INSTANCE_DIR="$IG_CFG_DIR"
 
     # Source env.sh for agent secrets (AGENT_SECRET_ID)
-    if [[ -f "$IG_CFG_DIR/env.sh" ]]; then
+    # Note: IG start.sh also sources this automatically from ${INSTANCE_DIR}/bin/env.sh
+    if [[ -f "$IG_CFG_DIR/bin/env.sh" ]]; then
+        source "$IG_CFG_DIR/bin/env.sh"
+        info "Loaded IG environment variables from bin/env.sh"
+    elif [[ -f "$IG_CFG_DIR/env.sh" ]]; then
         source "$IG_CFG_DIR/env.sh"
         info "Loaded IG environment variables from env.sh"
     else
-        warning "env.sh not found at $IG_CFG_DIR/env.sh - agent auth may not work"
+        warning "env.sh not found at $IG_CFG_DIR/bin/env.sh - agent auth may not work"
     fi
 
     # Start IG

@@ -813,9 +813,9 @@ function show_final_status() {
 # Main execution sequence
 # ========================
 
-# Setup error handling
-trap 'error "Script failed at line $LINENO"; cleanup_on_failure; exit 1' ERR
-trap 'warning "Script interrupted"; cleanup_on_failure; exit 130' INT TERM
+# Setup error handling - log errors but do not rollback (allows manual debugging)
+trap 'error "Script failed at line $LINENO"; exit 1' ERR
+trap 'warning "Script interrupted"; exit 130' INT TERM
 
 # Initialize logging
 setup_logging
@@ -830,19 +830,9 @@ info "────────── 🔍 PRE-FLIGHT CHECKS ──────�
 #preflight_checks
 echo
 
-# Get installation mode
-echo "Do you want to install AM with File Based Config (FBC) or DS based Config?"
-read -p "Enter 1 for File Based Config (FBC), 2 for DS based Config: " am_config_choice
-if [[ "$am_config_choice" == "1" ]]; then
-    am_config_type="FBC"
-    info "Selected: File Based Config (FBC)"
-elif [[ "$am_config_choice" == "2" ]]; then
-    am_config_type="DS"
-    info "Selected: DS based Config"
-else
-    error "Invalid choice: $am_config_choice. Please choose 1 or 2."
-    exit 1
-fi
+# AM configuration mode - DS based config
+am_config_choice="2"
+info "Using DS based Config for AM"
 echo
 
 # Execute installation steps
