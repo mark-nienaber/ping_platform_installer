@@ -681,6 +681,78 @@ function configure_idm() {
     fi
 }
 
+function create_test_users() {
+    local count="${TEST_USER_COUNT:-0}"
+    if [[ "$count" -le 0 ]]; then
+        info "TEST_USER_COUNT is 0 - skipping test user creation"
+        return 0
+    fi
+
+    info "Creating ${count} test users via IDM REST API"
+    local am_token_url="http://${AM_HOSTNAME}:${TOMCAT_HTTP_PORT}/${AM_CONTEXT}/oauth2/realms/root/realms/alpha/access_token"
+    local idm_url="https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/openidm/managed/user?_action=create"
+    local test_password='!@34QWer'
+    local users_created=0
+    local users_failed=0
+
+    # Obtain OAuth2 access token via client credentials grant
+    task_begin "Obtain IDM provisioning token"
+    local token_response
+    token_response=$(curl -sk -X POST \
+        -d "grant_type=client_credentials&client_id=idm-provisioning&client_secret=openidm&scope=fr:idm:*" \
+        "$am_token_url" 2>/dev/null) || true
+    local access_token
+    access_token=$(echo "$token_response" | python3 -c "import sys,json; print(json.load(sys.stdin).get('access_token',''))" 2>/dev/null) || true
+
+    if [[ -z "$access_token" ]]; then
+        task_end "fail"
+        warning "Failed to obtain IDM provisioning token"
+        warning "Response: $token_response"
+        return 1
+    fi
+    task_end "ok"
+
+    for i in $(seq 1 "$count"); do
+        task_begin "Create testuser${i}"
+        local tmpf
+        tmpf=$(mktemp)
+        cat > "$tmpf" <<'EOJSON'
+{"userName":"testuserNUM","givenName":"Test","sn":"UserNUM","mail":"testuserNUM@email.com","password":"!@34QWer","accountStatus":"active","preferences":{"updates":false,"marketing":false}}
+EOJSON
+        sed -i "s/NUM/$i/g" "$tmpf"
+        local response
+        response=$(curl -sk -o - -w "\n%{http_code}" -X POST \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${access_token}" \
+            -d @"$tmpf" \
+            "$idm_url" 2>/dev/null) || true
+        rm -f "$tmpf"
+        local http_code
+        http_code=$(echo "$response" | tail -1)
+        local body
+        body=$(echo "$response" | sed '$d')
+
+        if [[ "$http_code" == "201" ]] && echo "$body" | grep -q '"_id"'; then
+            task_end "ok"
+            ((users_created++)) || true
+        elif echo "$body" | grep -qi "conflict\|already exists"; then
+            task_end "ok"
+            info "testuser${i} already exists - skipping"
+            ((users_created++)) || true
+        else
+            task_end "fail"
+            warning "Failed to create testuser${i} (HTTP ${http_code})"
+            ((users_failed++)) || true
+        fi
+    done
+
+    if [[ $users_failed -eq 0 ]]; then
+        success "All ${users_created} test users ready"
+    else
+        warning "${users_created} test users created, ${users_failed} failed"
+    fi
+}
+
 function configure_ig() {
     info "Configuring PingGateway (IG) with UI"
     if bash "$IG_SCRIPT"; then
@@ -828,7 +900,7 @@ info "Started at $(date)"
 info "Log file: $LOG_FILE"
 info "Configuration: DS-based"
 
-step_init 9
+step_init 10
 
 # Execute installation steps
 
@@ -869,6 +941,10 @@ step_end
 
 step_begin "Deploy Platform UI"
 configure_ui
+step_end
+
+step_begin "Create Test Users"
+create_test_users
 step_end
 
 # Clean up state file on success
