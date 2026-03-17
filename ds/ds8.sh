@@ -2,9 +2,11 @@
 set -euo pipefail
 
 ################################################################################
-# Script Name: ds8-improved.sh
-# Description: Enhanced DS installation with validation, error handling, and
-#              rollback capabilities
+# Script Name: ds8.sh
+# Description: Phase 1 DS installation. Installs DS_CONFIG_COUNT config stores,
+#              DS_CTS_COUNT CTS stores, and DS_IDREPO_COUNT idrepo stores.
+#              Instances within each type are set up in parallel for speed.
+#              When count > 1, DS replication is configured between instances.
 ################################################################################
 
 # Load environment variables
@@ -636,11 +638,46 @@ pre_install_checks
 # Prepare AM truststore
 prepare_am_truststore
 
-# Install DS instances in order
-info "Installing DS instances..."
-install_config
-install_cts
-install_idrepo
+# Install DS instances — parallelise within each type, sequence between types
+info "Installing DS config store instance(s) (count: ${DS_CONFIG_COUNT:-1})..."
+for _i in $(seq 1 "${DS_CONFIG_COUNT:-1}"); do
+    (
+        install_ds_instance "config" \
+            --profile "am-config" \
+            --set "am-config/amConfigAdminPassword:${DEFAULT_PASSWORD}" \
+            --quiet
+    ) &
+done
+wait
+success "Config store(s) installed"
+
+info "Installing DS CTS instance(s) (count: ${DS_CTS_COUNT:-1})..."
+for _i in $(seq 1 "${DS_CTS_COUNT:-1}"); do
+    (
+        install_ds_instance "cts" \
+            --profile "am-cts" \
+            --set "am-cts/amCtsAdminPassword:${DEFAULT_PASSWORD}" \
+            --set "am-cts/tokenExpirationPolicy:am-sessions-only" \
+            --quiet
+    ) &
+done
+wait
+success "CTS store(s) installed"
+
+info "Installing DS idrepo instance(s) (count: ${DS_IDREPO_COUNT:-1})..."
+for _i in $(seq 1 "${DS_IDREPO_COUNT:-1}"); do
+    (
+        install_ds_instance "idrepo" \
+            --profile "am-identity-store:8.0.0" \
+            --set "am-identity-store/amIdentityStoreAdminPassword:${DEFAULT_PASSWORD}" \
+            --profile "idm-repo" \
+            --set "idm-repo/domain:${DS_REPO_SUFFIX}" \
+            --enableStartTLS \
+            --quiet
+    ) &
+done
+wait
+success "IDRepo store(s) installed"
 
 # Import certificates after all DS instances are installed
 prepare_ds_certs || warning "Certificate preparation had issues but continuing..."

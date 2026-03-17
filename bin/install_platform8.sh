@@ -2,9 +2,28 @@
 set -euo pipefail
 
 ################################################################################
-# Script Name: install_platform8_enhanced.sh
-# Description: Enhanced orchestration script for Platform 8 installation with
-#              improved error handling, validation, and recovery mechanisms
+# Script Name: install_platform8.sh
+# Description: Orchestration script for Platform 8 installation.
+#
+#   Three-phase architecture:
+#     Phase 1 — Infrastructure:  DS + AM bootstrap (Amster) + IDM/IG extract
+#     Phase 2 — Configuration:   AM realm/idstore/OAuth2 via REST + IDM + IG
+#     Phase 3 — Sample Content:  Journeys (REST), sample routes, test users
+#
+#   Usage:
+#     ./bin/install_platform8.sh [OPTIONS]
+#
+#   Options:
+#     --all       Run all phases (default)
+#     --phase1    Run Phase 1 only
+#     --phase2    Run Phase 2 only
+#     --phase3    Run Phase 3 only
+#     --force     Ignore .install-state and re-run completed phases
+#     --help      Show this help
+#
+#   Phase state is tracked in .install-state so re-runs skip completed phases
+#   unless --force is specified. This design also supports external orchestration
+#   (e.g., a UI or remote runner) polling the state file between phases.
 ################################################################################
 
 # Load central configuration
@@ -26,6 +45,15 @@ LOG_DIR="/var/log/platform8"
 LOG_FILE="$LOG_DIR/install-$(date +%Y%m%d-%H%M%S).log"
 SCRIPT_STATE_FILE="/tmp/.platform8_install_state"
 
+# Phase state file — tracks which phases have completed (persists across runs)
+INSTALL_STATE_FILE="${SCRIPT_DIR}/.install-state"
+
+# Phase control flags (set by argument parsing below)
+_RUN_PHASE1=false
+_RUN_PHASE2=false
+_RUN_PHASE3=false
+_FORCE=false
+
 function setup_logging() {
     sudo mkdir -p "$LOG_DIR"
     sudo chown "$USER:$USER" "$LOG_DIR"
@@ -39,6 +67,54 @@ function setup_logging() {
 # -----------------------------------------------------------------------------
 function save_state() {
     echo "$1:$(date +%s)" >> "$SCRIPT_STATE_FILE"
+}
+
+# -----------------------------------------------------------------------------
+# Phase state helpers — track completed phases across runs
+# -----------------------------------------------------------------------------
+function phase_mark_done() {
+    local phase=$1
+    echo "${phase}:$(date +%s)" >> "$INSTALL_STATE_FILE"
+}
+
+function phase_is_done() {
+    local phase=$1
+    [[ "$_FORCE" == "true" ]] && return 1
+    [[ -f "$INSTALL_STATE_FILE" ]] && grep -q "^${phase}:" "$INSTALL_STATE_FILE"
+}
+
+function parse_args() {
+    if [[ $# -eq 0 ]]; then
+        _RUN_PHASE1=true; _RUN_PHASE2=true; _RUN_PHASE3=true
+        return
+    fi
+
+    local has_phase=false
+    for arg in "$@"; do
+        case "$arg" in
+            --all)    _RUN_PHASE1=true; _RUN_PHASE2=true; _RUN_PHASE3=true; has_phase=true ;;
+            --phase1) _RUN_PHASE1=true; has_phase=true ;;
+            --phase2) _RUN_PHASE2=true; has_phase=true ;;
+            --phase3) _RUN_PHASE3=true; has_phase=true ;;
+            --force)  _FORCE=true ;;
+            --help)
+                echo "Usage: $0 [--all|--phase1|--phase2|--phase3] [--force]"
+                echo ""
+                echo "  --all     Run all three phases (default)"
+                echo "  --phase1  Infrastructure: DS + AM bootstrap + IDM/IG extract"
+                echo "  --phase2  Configuration:  AM realm + IDM + IG routes"
+                echo "  --phase3  Sample content: journeys + test users"
+                echo "  --force   Re-run even if phase already marked complete"
+                exit 0
+                ;;
+            *) warning "Unknown argument: $arg" ;;
+        esac
+    done
+
+    # Default to --all if only --force was passed
+    if [[ "$has_phase" == "false" ]]; then
+        _RUN_PHASE1=true; _RUN_PHASE2=true; _RUN_PHASE3=true
+    fi
 }
 
 function cleanup_on_failure() {
@@ -881,73 +957,157 @@ function show_final_status() {
     info "Installation log: $LOG_FILE"
 }
 
+# =============================================================================
+# Phase functions
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Phase 1 — Core Infrastructure
+#   DS instances (parallelised) → AM Amster bootstrap → IDM/IG extract
+# -----------------------------------------------------------------------------
+function run_phase1() {
+    if phase_is_done "PHASE1"; then
+        info "Phase 1 already complete — skipping (use --force to re-run)"
+        return 0
+    fi
+
+    banner "Phase 1 — Core Infrastructure"
+    step_init 5
+
+    step_begin "Stop existing services"
+    stop_idm_if_running
+    step_end
+
+    step_begin "Clean up previous AM installation"
+    cleanup_am
+    step_end
+
+    step_begin "Install PingDS (parallelised per type)"
+    configure_ds
+    if [[ -x "${SCRIPT_DIR}/ds/configure_disk_thresholds.sh" ]]; then
+        "${SCRIPT_DIR}/ds/configure_disk_thresholds.sh" || \
+            warning "Disk threshold config had issues — continuing"
+    fi
+    step_end
+
+    step_begin "Bootstrap PingAM via Amster"
+    configure_am
+    step_end
+
+    step_begin "Extract PingIDM + PingGateway"
+    configure_idm
+    configure_ig
+    step_end
+
+    phase_mark_done "PHASE1"
+    success "Phase 1 complete"
+}
+
+# -----------------------------------------------------------------------------
+# Phase 2 — Platform Configuration (all REST, idempotent)
+#   AM realm + identity store + OAuth2 → IDM config → IG routes
+# -----------------------------------------------------------------------------
+function run_phase2() {
+    if phase_is_done "PHASE2"; then
+        info "Phase 2 already complete — skipping (use --force to re-run)"
+        return 0
+    fi
+
+    banner "Phase 2 — Platform Configuration"
+    step_init 4
+
+    step_begin "Configure AM realm + identity store + OAuth2 (REST)"
+    configure_am_via_rest
+    step_end
+
+    step_begin "Deploy PingAuthorize (optional)"
+    configure_paz
+    step_end
+
+    step_begin "Deploy Platform UI"
+    configure_ui
+    step_end
+
+    step_begin "Validate platform endpoints"
+    wait_for_service "AM"  "$AM_URL/json/serverinfo/*"          30 5 || \
+        warning "AM health check returned unexpected status — check manually"
+    wait_for_service "IDM" "http://${IDM_HOSTNAME}:${BOOT_PORT_HTTP}/openidm/info/ping" 30 5 || \
+        warning "IDM health check returned unexpected status — check manually"
+    step_end
+
+    phase_mark_done "PHASE2"
+    success "Phase 2 complete"
+}
+
+# -----------------------------------------------------------------------------
+# Phase 3 — Optional Sample Content
+#   Journeys (AM REST API) → test users
+# -----------------------------------------------------------------------------
+function run_phase3() {
+    if phase_is_done "PHASE3"; then
+        info "Phase 3 already complete — skipping (use --force to re-run)"
+        return 0
+    fi
+
+    banner "Phase 3 — Sample Content"
+    step_init 2
+
+    if [[ "${INSTALL_SAMPLE_JOURNEYS:-true}" == "true" ]]; then
+        step_begin "Create AM journeys via REST"
+        if bash "$AM_JOURNEYS_SCRIPT"; then
+            success "Journeys created"
+        else
+            error "Journey creation failed"
+            return 1
+        fi
+        step_end
+    else
+        info "INSTALL_SAMPLE_JOURNEYS=false — skipping journey creation"
+    fi
+
+    if [[ "${INSTALL_TEST_USERS:-true}" == "true" ]]; then
+        step_begin "Create test users"
+        create_test_users
+        step_end
+    else
+        info "INSTALL_TEST_USERS=false — skipping test user creation"
+    fi
+
+    phase_mark_done "PHASE3"
+    success "Phase 3 complete"
+}
+
 # ========================
 # Main execution sequence
 # ========================
 
-# Setup error handling - log errors but do not rollback (allows manual debugging)
+# Setup error handling
 trap 'error "Script failed at line $LINENO"; exit 1' ERR
 trap 'warning "Script interrupted"; exit 130' INT TERM
+
+# Parse command-line arguments
+parse_args "$@"
 
 # Initialize logging
 setup_logging
 
-# AM configuration mode - DS based config
-am_config_choice="2"
-
 banner "Platform 8 Installation"
 info "Started at $(date)"
 info "Log file: $LOG_FILE"
-info "Configuration: DS-based"
+info "Phases:   Phase1=${_RUN_PHASE1} Phase2=${_RUN_PHASE2} Phase3=${_RUN_PHASE3}"
+info "Force:    ${_FORCE}"
+info "Realm:    ${REALM_NAME:-alpha}"
+info "DS instances: config=${DS_CONFIG_COUNT:-1} cts=${DS_CTS_COUNT:-1} idrepo=${DS_IDREPO_COUNT:-1}"
 
-step_init 10
+# Pre-flight checks (always run)
+preflight_checks
 
-# Execute installation steps
+# Execute requested phases
+[[ "$_RUN_PHASE1" == "true" ]] && run_phase1
+[[ "$_RUN_PHASE2" == "true" ]] && run_phase2
+[[ "$_RUN_PHASE3" == "true" ]] && run_phase3
 
-step_begin "Stop existing services"
-stop_idm_if_running
-step_end
-
-step_begin "Clean up previous installation"
-cleanup_am
-step_end
-
-step_begin "Configure PingDS"
-configure_ds
-if [[ -x "../ds/configure_disk_thresholds.sh" ]]; then
-    ../ds/configure_disk_thresholds.sh || warning "Disk threshold configuration had issues but continuing..."
-fi
-step_end
-
-step_begin "Deploy PingAM"
-configure_am
-step_end
-
-step_begin "Configure AM via REST"
-configure_am_via_rest
-step_end
-
-step_begin "Deploy PingIDM"
-configure_idm
-step_end
-
-step_begin "Deploy PingGateway"
-configure_ig
-step_end
-
-step_begin "Deploy PingAuthorize"
-configure_paz
-step_end
-
-step_begin "Deploy Platform UI"
-configure_ui
-step_end
-
-step_begin "Create Test Users"
-create_test_users
-step_end
-
-# Clean up state file on success
+# Clean up temp state file
 rm -f "$SCRIPT_STATE_FILE"
 
 # Show final status

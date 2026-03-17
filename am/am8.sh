@@ -2,9 +2,11 @@
 set -euo pipefail
 
 ################################################################################
-# Script Name: am8-improved.sh
-# Description: Enhanced AM installation with DS-based configuration including
-#              validation, error handling, and proper service management
+# Script Name: am8.sh
+# Description: Phase 1 AM installation — deploys WAR, bootstraps AM via Amster
+#              (install-openam + CTS config). Realm creation and journey import
+#              are handled in Phase 2/3 by configure_am_rest.sh and
+#              configure_journeys.sh respectively.
 ################################################################################
 
 # Load environment variables
@@ -429,51 +431,8 @@ function start_tomcat() {
     return 1
 }
 
-# ========================================
-# Function: Create Alpha Realm
-# ========================================
-function create_alpha_realm() {
-    info "Starting creation of Alpha realm..."
-    
-    # Ensure JAVA_HOME is set for Amster
-    ensure_java_home || return 1
-
-    "${AMSTER_DIR}/amster" <<EOF
-connect -k ${AM_DIR}/security/keys/amster/amster_rsa ${AM_URL}
-create Realms --global --body '{"_id": "L2FscGhh", "parentPath": "/", "active": true, "name": "alpha", "aliases": []}'
-:exit
-EOF
-
-    if [ $? -eq 0 ]; then
-        success "Alpha realm creation complete."
-    else
-        error "Alpha realm creation failed; check Amster output."
-    fi
-}
-
-# ========================================
-# Function: Import sample journeys
-# ========================================
-function import_journeys() {
-    info "Starting Amster Import of Journeys located ${AM_JOURNEYS_DIR}"
-    
-    # Ensure JAVA_HOME is set for Amster
-    ensure_java_home || return 1
-
-  "${AMSTER_DIR}/amster" <<EOF
-connect -k ${AM_DIR}/security/keys/amster/amster_rsa ${AM_URL}
-import-config \
-  --path ${AM_JOURNEYS_DIR}
-
-:exit
-EOF
-
-    if [ $? -eq 0 ]; then
-        success "Journey Import complete."
-    else
-        error "Journey Import failed; check Amster output."
-    fi
-}
+# NOTE: Realm creation moved to Phase 2 (configure_am_rest.sh)
+# NOTE: Journey import moved to Phase 3 (configure_journeys.sh)
 
 # -----------------------------------------------------------------------------
 # Main installation function
@@ -515,14 +474,6 @@ function main() {
     info "Configuring CTS data store..."
     configure_cts
 
-    # Create Alpha realm
-    info "Creating Alpha realm..."
-    create_alpha_realm
-
-    # Import journeys
-    info "Importing authentication journeys..."
-    import_journeys
-
     # Restart AM for clean state
     info "Performing final restart..."
     restart_am
@@ -535,15 +486,15 @@ function main() {
 
     # Final summary
     echo
-    banner "PingAM Installation Complete"
-    info "Configuration mode: DS-based Configuration"
+    banner "PingAM Phase 1 Complete"
+    info "AM bootstrapped via Amster (install-openam + CTS configured)"
     info "AM Directory: $AM_DIR"
     echo
-    info "Access points:"
-    echo "  - AM Console: $AM_URL/console"
-    echo "  - Admin: amadmin / [HIDDEN]"
-    echo "  - Alpha Realm: $AM_URL/console/?realm=/alpha"
-    echo "  - REST API: $AM_URL/json"
+    info "Next steps (handled by orchestrator):"
+    echo "  - Phase 2: Realm + identity store config → configure_am_rest.sh"
+    echo "  - Phase 3: Journey creation             → configure_journeys.sh"
+    echo
+    info "Direct AM URL: $AM_URL/console"
     echo
 
     return 0
