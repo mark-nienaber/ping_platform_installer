@@ -130,6 +130,25 @@ This orchestrates the following:
 
 ---
 
+## 🤖 Claude Code Skills
+
+This project includes bundled Ping Identity product skills for Claude Code, located in `.claude/ping-skills/`. These give Claude deep context about each platform component when you ask questions or request code generation.
+
+| Skill | Coverage |
+|-------|----------|
+| `pingam/` | Auth trees, OAuth2/OIDC, sessions, realms, secret stores, scripting, SAML2, MFA |
+| `pingidm/` | Managed objects, sync, connectors, scripting, scheduler, REST API |
+| `pingds/` | LDAP/HDAP, replication, configuration, schema, operations |
+| `pinggateway/` | Routes, filters, authentication, security & secrets, operations |
+| `pingauthorize/` | Policies, SCIM, PDP/PEP, gateway integration |
+| `ping-platform/` | Platform architecture, Kubernetes deployment, operations |
+| `pingone-aic/` | AIC tenants, ESVs, journeys, governance, applications |
+| `ping-sdks/` | Android, iOS, and JavaScript SDK usage |
+
+Claude will automatically use these skills when working in this project. No setup required.
+
+---
+
 ## 📎 Summary
 
 | Step | Action |

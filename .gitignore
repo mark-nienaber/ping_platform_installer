@@ -5,3 +5,7 @@ package-lock.json
 software/
 old-software/
 *.code-workspace
+
+# Claude Code config (local only)
+.claude/
+CLAUDE.md
