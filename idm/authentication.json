@@ -2,7 +2,7 @@
     "rsFilter" : {
         "clientId" : "idm-resource-server",
         "clientSecret" : "&{rs.client.secret|password}",
-        "tokenIntrospectUrl" : "{{AM_URL}}/oauth2/introspect",
+        "tokenIntrospectUrl" : "{{AM_URL}}/oauth2/realms/root/realms/{{REALM_NAME}}/introspect",
         "scopes" : [
             "fr:idm:*"
         ],

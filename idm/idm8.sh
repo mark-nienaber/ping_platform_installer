@@ -410,6 +410,7 @@ function copy_idm_config_files() {
                 -e "s|{{IG_HTTPS_PORT}}|${IG_HTTPS_PORT}|g" \
                 -e "s|{{AM_CONTEXT}}|${AM_CONTEXT}|g" \
                 -e "s|{{AM_URL}}|${AM_URL}|g" \
+                -e "s|{{REALM_NAME}}|${REALM_NAME}|g" \
                 -e "s|{{DS_IDREPO_SERVER}}|${DS_IDREPO_SERVER}|g" \
                 -e "s|{{DS_IDREPO_SERVER_LDAP_PORT}}|${DS_IDREPO_SERVER_LDAP_PORT}|g" \
                 -e "s|{{DS_ADMIN_DN}}|${DS_ADMIN_DN}|g" \

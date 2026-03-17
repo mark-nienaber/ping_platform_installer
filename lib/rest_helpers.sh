@@ -113,6 +113,7 @@ function rest_check_exists() {
 function am_put() {
     local url=$1
     local payload=$2
+    local api_version="${3:-resource=2.0, protocol=2.1}"
     am_authenticate || return 1
 
     local response
@@ -123,7 +124,7 @@ function am_put() {
         -X PUT \
         -H "iPlanetDirectoryPro: ${_AM_SSO_TOKEN}" \
         -H "Content-Type: application/json" \
-        -H "Accept-API-Version: resource=2.0, protocol=2.1" \
+        -H "Accept-API-Version: ${api_version}" \
         -d "$payload" \
         "$url" 2>/dev/null) || { error "am_put curl failed for $url"; return 1; }
 
@@ -152,6 +153,7 @@ function am_put() {
 function am_post() {
     local url=$1
     local payload=$2
+    local api_version="${3:-resource=2.0, protocol=2.1}"
     am_authenticate || return 1
 
     local body
@@ -161,7 +163,7 @@ function am_post() {
         -X POST \
         -H "iPlanetDirectoryPro: ${_AM_SSO_TOKEN}" \
         -H "Content-Type: application/json" \
-        -H "Accept-API-Version: resource=2.0, protocol=2.1" \
+        -H "Accept-API-Version: ${api_version}" \
         -d "$payload" \
         "$url" 2>/dev/null) || { error "am_post curl failed for $url"; return 1; }
 
@@ -219,13 +221,14 @@ function am_patch() {
 # -----------------------------------------------------------------------------
 function am_delete() {
     local url=$1
+    local api_version="${2:-resource=2.0, protocol=2.1}"
     am_authenticate || return 1
 
     local http_code
     http_code=$(curl -s -o /dev/null -w "%{http_code}" \
         -X DELETE \
         -H "iPlanetDirectoryPro: ${_AM_SSO_TOKEN}" \
-        -H "Accept-API-Version: resource=2.0, protocol=2.1" \
+        -H "Accept-API-Version: ${api_version}" \
         "$url" 2>/dev/null) || { error "am_delete curl failed for $url"; return 1; }
 
     if [[ "$http_code" =~ ^(200|204|404)$ ]]; then

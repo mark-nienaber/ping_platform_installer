@@ -31,17 +31,12 @@ fi
 source "${_LIB_DIR}/rest_helpers.sh"
 
 # -----------------------------------------------------------------------------
-# Create realm (idempotent via PUT)
+# Create realm (idempotent — POST returns 409 if already exists, treated as OK)
 # -----------------------------------------------------------------------------
 function create_realm() {
     info "Creating realm '${REALM_NAME}'..."
 
-    local realm_url="${AM_URL}/json/realms/root/realms/${REALM_NAME}"
-
-    if rest_check_exists "$realm_url"; then
-        info "Realm '${REALM_NAME}' already exists — skipping"
-        return 0
-    fi
+    local realm_url="${AM_URL}/json/global-config/realms?_action=create"
 
     local payload
     payload=$(cat <<EOF
@@ -54,8 +49,9 @@ function create_realm() {
 EOF
 )
 
-    if am_put "$realm_url" "$payload"; then
-        success "Realm '${REALM_NAME}' created"
+    # global-config/realms uses resource=1.0 (realm-scoped endpoints use 2.0)
+    if am_post "$realm_url" "$payload" "resource=1.0"; then
+        success "Realm '${REALM_NAME}' created (or already existed)"
     else
         error "Failed to create realm '${REALM_NAME}'"
         return 1
@@ -82,10 +78,10 @@ function configure_identity_store() {
   "sun-idrepo-ldapv3-config-authid": "uid=am-identity-bind-account,ou=admins,${DS_IDREPO_DN}",
   "sun-idrepo-ldapv3-config-authpw": "${DEFAULT_PASSWORD}",
   "sun-idrepo-ldapv3-config-organization_name": "${DS_IDREPO_DN}",
-  "sun-idrepo-ldapv3-config-ssl-enabled": "true",
-  "sun-idrepo-ldapv3-config-connection-pool-min-size": "1",
-  "sun-idrepo-ldapv3-config-connection-pool-max-size": "10",
-  "sun-idrepo-ldapv3-config-heartbeat": "10",
+  "sun-idrepo-ldapv3-config-connection-mode": "LDAPS",
+  "sun-idrepo-ldapv3-config-connection_pool_min_size": 1,
+  "sun-idrepo-ldapv3-config-connection_pool_max_size": 10,
+  "openam-idrepo-ldapv3-heartbeat-interval": 10,
   "openam-idrepo-ldapv3-heartbeat-timeunit": "SECONDS"
 }
 EOF
@@ -114,49 +110,37 @@ function configure_oauth2_provider() {
         return 0
     fi
 
+    # AM 8 uses flat attribute names (no nested config objects)
     local payload
     payload=$(cat <<EOF
 {
-  "advancedOIDCConfig": {
-    "supportedRequestParameterEncryptionAlgorithms": ["RSA-OAEP-256", "RSA-OAEP"],
-    "claimsParameterSupported": false,
-    "AMRValuesMap": [],
-    "supportedRequestParameterEncryptionEnc": ["A256GCM", "A192GCM", "A128GCM", "A128CBC-HS256"],
-    "supportedTokenIntrospectionResponseEncryptionAlgorithms": ["RSA-OAEP-256", "RSA-OAEP"],
-    "supportedTokenIntrospectionResponseEncryptionEnc": ["A256GCM", "A192GCM", "A128GCM", "A128CBC-HS256"],
-    "loaMapping": []
-  },
-  "advancedOAuth2Config": {
-    "tokenCompressionEnabled": false,
-    "tokenEncryptionEnabled": false,
-    "defaultScopes": ["openid", "profile", "email"],
-    "supportedScopes": ["openid", "profile", "email", "address", "phone", "offline_access"],
-    "tlsCertificateBoundAccessTokensEnabled": true,
-    "codeVerifierEnforced": "false",
-    "tokenSigningAlgorithm": "RS256",
-    "hashSalt": "changeme",
-    "passwordGrantAuthService": "[Empty]",
-    "refreshTokenGracePeriod": 0,
-    "macaroonTokenFormat": "V2",
-    "usePolicyEngineForScope": false,
-    "issueRefreshTokenOnRefreshedToken": true,
-    "issueRefreshToken": true,
-    "moduleMessageEnabledInPasswordGrant": false,
-    "displayNameAttribute": "cn",
-    "tokenValidatorClass": []
-  },
-  "coreOAuth2Config": {
-    "statelessTokensEnabled": false,
-    "usePolicyEngineForScope": false,
-    "accessTokenLifetime": 3600,
-    "refreshTokenLifetime": 604800,
-    "authorizationCodeLifetime": 120
-  },
-  "consent": {
-    "enableRemoteConsent": false,
-    "savedConsentAttribute": "iplanet-am-user-oauth2-permissions",
-    "clientsCanSkipConsent": true
-  }
+  "accessTokenLifetime": 3600,
+  "refreshTokenLifetime": 604800,
+  "codeLifetime": 120,
+  "statelessTokensEnabled": false,
+  "usePolicyEngineForScope": false,
+  "issueRefreshToken": true,
+  "issueRefreshTokenOnRefreshedToken": true,
+  "tokenSigningAlgorithm": "RS256",
+  "tokenCompressionEnabled": false,
+  "tokenEncryptionEnabled": false,
+  "tlsCertificateBoundAccessTokensEnabled": true,
+  "codeVerifierEnforced": "false",
+  "hashSalt": "changeme",
+  "passwordGrantAuthService": "[Empty]",
+  "refreshTokenGracePeriod": 0,
+  "macaroonTokenFormat": "V2",
+  "moduleMessageEnabledInPasswordGrant": false,
+  "displayNameAttribute": "cn",
+  "tokenValidatorClasses": [],
+  "defaultScopes": ["openid", "profile", "email"],
+  "supportedScopes": ["openid", "profile", "email", "address", "phone", "offline_access"],
+  "enableRemoteConsent": false,
+  "savedConsentAttribute": "iplanet-am-user-oauth2-permissions",
+  "clientsCanSkipConsent": true,
+  "claimsParameterSupported": false,
+  "loaMapping": [],
+  "amrMappings": []
 }
 EOF
 )
@@ -179,24 +163,60 @@ function configure_auth_settings() {
     local auth_url
     auth_url="$(am_realm_url)/realm-config/authentication"
 
-    local payload
-    payload=$(cat <<EOF
-{
-  "orgAliasMappingEnabled": false,
-  "orgConfig": {
-    "iplanet-am-auth-org-config-login-success-url": ["/"],
-    "iplanet-am-auth-org-config-login-failure-url": [],
-    "iplanet-am-auth-org-config-logout-url": []
-  }
-}
-EOF
-)
-
-    if am_patch "$auth_url" "[{\"operation\":\"replace\",\"field\":\"/orgConfig/iplanet-am-auth-org-config-login-success-url\",\"value\":[\"/\"]}]"; then
+    if am_put "$auth_url" '{"loginSuccessUrl":["/"],"loginFailureUrl":[],"moduleBasedAuthEnabled":false}'; then
         success "Authentication settings updated"
     else
         warning "Authentication settings update returned non-fatal response — continuing"
     fi
+}
+
+# -----------------------------------------------------------------------------
+# Create essential OAuth2 clients for platform operation.
+# Uses a single PUT with flat attributes — AM accepts this for both create and
+# update (idempotent). Nested config objects cause 400 errors on PUT.
+# -----------------------------------------------------------------------------
+function _configure_oauth2_client() {
+    # Args: client_id, client_secret, grant_types_json_array, scopes_json_array
+    local client_id=$1
+    local client_secret=$2
+    local grant_types=$3   # JSON array string e.g. '["client_credentials"]'
+    local scopes=$4        # JSON array string e.g. '["fr:idm:*"]'
+
+    local client_url
+    client_url="$(am_realm_url)/realm-config/agents/OAuth2Client/${client_id}"
+
+    local payload
+    payload=$(python3 -c "
+import json
+print(json.dumps({
+    'userpassword': '${client_secret}',
+    'clientType': 'Confidential',
+    'grantTypes': json.loads('${grant_types}'),
+    'scopes': json.loads('${scopes}')
+}))
+")
+
+    if am_put "$client_url" "$payload" "resource=2.0"; then
+        success "OAuth2 client '${client_id}' configured"
+    else
+        warning "Could not configure OAuth2 client '${client_id}'"
+    fi
+}
+
+function create_oauth2_clients() {
+    info "Creating essential OAuth2 clients..."
+
+    # idm-provisioning: client_credentials grant — used by IDM/provisioning to call AM
+    _configure_oauth2_client \
+        "idm-provisioning" "${DEFAULT_PASSWORD}" \
+        '["client_credentials"]' '["fr:idm:*"]'
+
+    # idm-resource-server: introspects tokens on behalf of IDM.
+    # Requires am-introspect-all-tokens scope to perform token introspection.
+    # Secret must match rs.client.secret in IDM's authentication.json (default: "password")
+    _configure_oauth2_client \
+        "idm-resource-server" "password" \
+        '["client_credentials"]' '["fr:idm:*","am-introspect-all-tokens"]'
 }
 
 # -----------------------------------------------------------------------------
@@ -224,6 +244,9 @@ function main() {
 
     # Configure auth settings
     configure_auth_settings
+
+    # Create essential OAuth2 clients
+    create_oauth2_clients
 
     echo
     success "Phase 2 AM REST configuration complete"

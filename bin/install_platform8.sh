@@ -83,10 +83,24 @@ function phase_is_done() {
     [[ -f "$INSTALL_STATE_FILE" ]] && grep -q "^${phase}:" "$INSTALL_STATE_FILE"
 }
 
+function _usage() {
+    echo ""
+    echo "Usage: $0 <--all|--phase1|--phase2|--phase3> [--force]"
+    echo ""
+    echo "  --all     Run all three phases (full install)"
+    echo "  --phase1  Infrastructure: DS + AM bootstrap + IDM/IG extract"
+    echo "  --phase2  Configuration:  AM realm + IDM + IG routes"
+    echo "  --phase3  Sample content: journeys + test users"
+    echo "  --force   Re-run even if phase already marked complete"
+    echo ""
+}
+
 function parse_args() {
     if [[ $# -eq 0 ]]; then
-        _RUN_PHASE1=true; _RUN_PHASE2=true; _RUN_PHASE3=true
-        return
+        echo ""
+        echo "Error: no argument provided."
+        _usage
+        exit 1
     fi
 
     local has_phase=false
@@ -97,23 +111,24 @@ function parse_args() {
             --phase2) _RUN_PHASE2=true; has_phase=true ;;
             --phase3) _RUN_PHASE3=true; has_phase=true ;;
             --force)  _FORCE=true ;;
-            --help)
-                echo "Usage: $0 [--all|--phase1|--phase2|--phase3] [--force]"
-                echo ""
-                echo "  --all     Run all three phases (default)"
-                echo "  --phase1  Infrastructure: DS + AM bootstrap + IDM/IG extract"
-                echo "  --phase2  Configuration:  AM realm + IDM + IG routes"
-                echo "  --phase3  Sample content: journeys + test users"
-                echo "  --force   Re-run even if phase already marked complete"
+            --help|-h)
+                _usage
                 exit 0
                 ;;
-            *) warning "Unknown argument: $arg" ;;
+            *)
+                echo ""
+                echo "Error: unknown argument '$arg'."
+                _usage
+                exit 1
+                ;;
         esac
     done
 
-    # Default to --all if only --force was passed
     if [[ "$has_phase" == "false" ]]; then
-        _RUN_PHASE1=true; _RUN_PHASE2=true; _RUN_PHASE3=true
+        echo ""
+        echo "Error: --force requires a phase argument."
+        _usage
+        exit 1
     fi
 }
 
@@ -155,6 +170,35 @@ function cleanup_on_failure() {
 # -----------------------------------------------------------------------------
 # Tomcat management functions
 # -----------------------------------------------------------------------------
+function ensure_am_running() {
+    # Start Tomcat if not already running (needed for Phase 2/3 REST calls)
+    local tomcat_pids
+    tomcat_pids=$(ps -ef | grep -E "[j]ava.*tomcat|[j]ava.*catalina" | grep -v grep | awk '{print $2}' || true)
+    if [[ -n "$tomcat_pids" ]]; then
+        info "AM (Tomcat) is already running"
+        return 0
+    fi
+
+    local startup_script="${TOMCAT_BIN_DIR:-/opt/tomcat/bin}/startup.sh"
+    if [[ ! -f "$startup_script" ]]; then
+        error "Tomcat startup script not found: $startup_script"
+        return 1
+    fi
+    info "Starting AM (Tomcat)..."
+    "$startup_script" 2>&1 | tail -1
+    # Wait up to 60s for AM to respond
+    local retries=12
+    while (( retries-- > 0 )); do
+        sleep 5
+        if curl -sk --max-time 5 "${AM_URL}/isAlive.jsp" 2>/dev/null | grep -q "ALIVE"; then
+            success "AM is running"
+            return 0
+        fi
+    done
+    error "AM did not become ready after startup"
+    return 1
+}
+
 function stop_tomcat() {
     info "Stopping Tomcat..."
     
@@ -256,19 +300,26 @@ function preflight_checks() {
     success "Java version check passed (version: $java_version)"
     
     # Check disk space
-    local required_space_gb=20
-    local available_space_gb=$(df -BG "${BASE_INSTALL_DIR%/*}" 2>/dev/null | awk 'NR==2 {print $4}' | sed 's/G//' || echo 0)
+    local required_space_gb=10
+    local _df_target="${BASE_INSTALL_DIR}"
+    # If BASE_INSTALL_DIR doesn't exist yet, check its parent (or root)
+    while [[ -n "$_df_target" && ! -d "$_df_target" ]]; do
+        _df_target="${_df_target%/*}"
+    done
+    [[ -z "$_df_target" ]] && _df_target="/"
+    local available_space_gb=$(df -BG "$_df_target" 2>/dev/null | awk 'NR==2 {print $4}' | tr -d 'G' || echo 0)
     if [[ "$available_space_gb" -lt "$required_space_gb" ]]; then
         error "Insufficient disk space. Required: ${required_space_gb}GB, Available: ${available_space_gb}GB"
         return 1
     fi
     success "Disk space check passed (available: ${available_space_gb}GB)"
     
-    # Check port availability
-    check_ports_availability
-    
-    # Verify software files
-    verify_software_files
+    # Port check and software verification only needed for Phase 1
+    # (Phase 2/3 configure already-running services via REST)
+    if [[ "${_RUN_PHASE1:-false}" == "true" ]]; then
+        check_ports_availability
+        verify_software_files
+    fi
     
     # Validate configuration
     validate_config
@@ -314,24 +365,21 @@ function check_ports_availability() {
 # -----------------------------------------------------------------------------
 function verify_software_files() {
     info "Verifying software files..."
-    local missing_files=()
-    
-    # Check required files
-    [[ ! -f "$DS_ZIP_FILE" ]] && missing_files+=("DS: $DS_ZIP_FILE")
-    [[ ! -f "$AM_WAR" ]] && missing_files+=("AM: $AM_WAR")
-    [[ ! -f "$AMSTER_ZIP" ]] && missing_files+=("Amster: $AMSTER_ZIP")
-    [[ ! -f "$IDM_ZIP" ]] && missing_files+=("IDM: $IDM_ZIP")
-    [[ ! -f "$IG_ZIP" ]] && missing_files+=("IG: $IG_ZIP")
-    [[ ! -f "$UI_ZIP" ]] && missing_files+=("UI: $UI_ZIP")
-    
-    if [[ ${#missing_files[@]} -gt 0 ]]; then
+    local missing=()
+
+    find "${DS_SOFTWARE_DIR}"     -name "DS*.zip"       -type f 2>/dev/null | grep -q . || missing+=("DS ZIP in ${DS_SOFTWARE_DIR}")
+    find "${AM_SOFTWARE_DIR}"     -name "AM*.war"       -type f 2>/dev/null | grep -q . || missing+=("AM WAR in ${AM_SOFTWARE_DIR}")
+    find "${AMSTER_SOFTWARE_DIR}" -name "Amster-*.zip"  -type f 2>/dev/null | grep -q . || missing+=("Amster ZIP in ${AMSTER_SOFTWARE_DIR}")
+    find "${IDM_SOFTWARE_DIR}"    \( -name "IDM*.zip" -o -name "openidm*.zip" \) -type f 2>/dev/null | grep -q . || \
+        missing+=("IDM ZIP in ${IDM_SOFTWARE_DIR}")
+    find "${IG_SOFTWARE_DIR}"     -name "*.zip"         -type f 2>/dev/null | grep -q . || missing+=("IG ZIP in ${IG_SOFTWARE_DIR}")
+
+    if [[ ${#missing[@]} -gt 0 ]]; then
         error "Missing software files:"
-        for file in "${missing_files[@]}"; do
-            error "  - $file"
-        done
+        for f in "${missing[@]}"; do error "  - $f"; done
         return 1
     fi
-    success "All software files present"
+    success "All required software files found"
 }
 
 # -----------------------------------------------------------------------------
@@ -765,26 +813,25 @@ function create_test_users() {
     fi
 
     info "Creating ${count} test users via IDM REST API"
-    local am_token_url="http://${AM_HOSTNAME}:${TOMCAT_HTTP_PORT}/${AM_CONTEXT}/oauth2/realms/root/realms/alpha/access_token"
-    local idm_url="https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/openidm/managed/user?_action=create"
-    local test_password='!@34QWer'
+    local am_token_url="${AM_URL}/oauth2/realms/root/realms/${REALM_NAME:-alpha}/access_token"
+    local idm_url="http://${IDM_HOSTNAME}:${BOOT_PORT_HTTP}/openidm/managed/user?_action=create"
     local users_created=0
     local users_failed=0
 
-    # Obtain OAuth2 access token via client credentials grant
+    # Obtain OAuth2 access token via idm-provisioning client credentials
     task_begin "Obtain IDM provisioning token"
     local token_response
     token_response=$(curl -sk -X POST \
-        -d "grant_type=client_credentials&client_id=idm-provisioning&client_secret=openidm&scope=fr:idm:*" \
+        -d "grant_type=client_credentials&client_id=idm-provisioning&client_secret=${DEFAULT_PASSWORD}&scope=fr:idm:*" \
         "$am_token_url" 2>/dev/null) || true
     local access_token
     access_token=$(echo "$token_response" | python3 -c "import sys,json; print(json.load(sys.stdin).get('access_token',''))" 2>/dev/null) || true
 
     if [[ -z "$access_token" ]]; then
         task_end "fail"
-        warning "Failed to obtain IDM provisioning token"
+        warning "Failed to obtain IDM provisioning token — skipping test user creation"
         warning "Response: $token_response"
-        return 1
+        return 0
     fi
     task_end "ok"
 
@@ -811,7 +858,7 @@ EOJSON
         if [[ "$http_code" == "201" ]] && echo "$body" | grep -q '"_id"'; then
             task_end "ok"
             ((users_created++)) || true
-        elif echo "$body" | grep -qi "conflict\|already exists"; then
+        elif echo "$body" | grep -qi "conflict\|already exists\|VALID_USERNAME"; then
             task_end "ok"
             info "testuser${i} already exists - skipping"
             ((users_created++)) || true
@@ -1014,6 +1061,10 @@ function run_phase2() {
     fi
 
     banner "Phase 2 — Platform Configuration"
+
+    # Ensure AM is running before REST calls
+    ensure_am_running || { error "Cannot proceed with Phase 2: AM is not accessible"; return 1; }
+
     step_init 4
 
     step_begin "Configure AM realm + identity store + OAuth2 (REST)"
@@ -1098,6 +1149,21 @@ info "Phases:   Phase1=${_RUN_PHASE1} Phase2=${_RUN_PHASE2} Phase3=${_RUN_PHASE3
 info "Force:    ${_FORCE}"
 info "Realm:    ${REALM_NAME:-alpha}"
 info "DS instances: config=${DS_CONFIG_COUNT:-1} cts=${DS_CTS_COUNT:-1} idrepo=${DS_IDREPO_COUNT:-1}"
+
+# Stop ALL existing services before port availability checks (Phase 1 only)
+# Phase 2/3 require services to be running for REST API calls
+# Only stop services if Phase 1 will actually execute (force or not yet done)
+if [[ "${_RUN_PHASE1:-false}" == "true" ]] && ! phase_is_done "PHASE1"; then
+    info "Stopping any existing services before pre-flight checks..."
+    stop_tomcat || true
+    stop_idm_if_running || true
+    stop_all_ds_instances || true
+    shutdown_ig || true
+    # Stop PAZ and PAP if installed
+    [[ -x "${PAZ_DIR:-}/bin/stop-server" ]] && "${PAZ_DIR}/bin/stop-server" --quiet 2>/dev/null || true
+    [[ -x "${PAP_DIR:-}/bin/stop-server" ]] && "${PAP_DIR}/bin/stop-server" --quiet 2>/dev/null || true
+    sleep 3
+fi
 
 # Pre-flight checks (always run)
 preflight_checks

@@ -80,7 +80,7 @@ function create_node() {
 # -----------------------------------------------------------------------------
 function delete_tree() {
     local tree_name=$1
-    local tree_url="${_TREE_BASE}/${tree_name}"
+    local tree_url="${_TREE_BASE}/trees/${tree_name}"
 
     if ! rest_check_exists "$tree_url"; then
         return 0
@@ -88,27 +88,28 @@ function delete_tree() {
 
     info "Removing existing tree '${tree_name}'..."
 
-    # Fetch node IDs from existing tree and delete them
+    # Fetch node IDs before deleting the tree (nodes can only be deleted after tree is gone)
     local tree_json
     tree_json=$(curl -sf \
         -H "iPlanetDirectoryPro: ${_AM_SSO_TOKEN}" \
-        -H "Accept-API-Version: resource=2.0, protocol=2.1" \
+        -H "Accept-API-Version: protocol=2.1,resource=1.0" \
         "$tree_url" 2>/dev/null) || true
 
+    # Delete the tree first — nodes cannot be deleted while still connected to a tree
+    am_delete "$tree_url" "protocol=2.1,resource=1.0" || true
+
+    # Now delete orphaned nodes
     if [[ -n "$tree_json" ]]; then
-        # Extract nodeType+id pairs and delete each node
-        echo "$tree_json" | python3 - <<'PYEOF' 2>/dev/null | while IFS=$'\t' read -r node_type node_id; do
+        while IFS=$'\t' read -r node_type node_id; do
+            [[ -n "$node_type" && -n "$node_id" ]] && \
+                am_delete "${_NODE_BASE}/${node_type}/${node_id}" "protocol=2.1,resource=1.0" || true
+        done < <(echo "$tree_json" | python3 -c '
 import sys, json
 data = json.load(sys.stdin)
 for uid, node in data.get("nodes", {}).items():
     print(node.get("nodeType","") + "\t" + uid)
-PYEOF
-            [[ -n "$node_type" && -n "$node_id" ]] && \
-                am_delete "${_NODE_BASE}/${node_type}/${node_id}" || true
-        done
+' 2>/dev/null)
     fi
-
-    am_delete "$tree_url" || true
 }
 
 # -----------------------------------------------------------------------------
@@ -119,7 +120,9 @@ function put_tree() {
     local tree_name=$1
     local json=$2
 
-    if am_put "${_TREE_BASE}/${tree_name}" "$json"; then
+    # Trees live at .../authenticationtrees/trees/{name}
+    # Requires protocol=2.1,resource=1.0 API version
+    if am_put "${_TREE_BASE}/trees/${tree_name}" "$json" "protocol=2.1,resource=1.0"; then
         success "Journey '${tree_name}' created"
     else
         error "Failed to create journey '${tree_name}'"
@@ -205,9 +208,7 @@ function create_journey_platform_registration() {
     }')
     local attr_id; attr_id=$(create_node "AttributeCollectorNode" '{
         "attributesToCollect": ["givenName", "sn", "mail"],
-        "required": true,
-        "validationRules": [],
-        "allRequired": false
+        "required": true
     }')
     local password_id; password_id=$(create_node "ValidatedPasswordNode" '{
         "validateInput": false
@@ -296,11 +297,9 @@ EOF
 )")
     local patch_id; patch_id=$(create_node "PatchObjectNode" '{
         "identityAttribute": "userName",
-        "patchObject": {
-            "operations": [{"operation": "replace", "field": "/password", "value": ""}]
-        },
+        "identityResource": "managed/user",
         "ignoredFields": [],
-        "objectType": "managed/user"
+        "patchAsObject": false
     }')
 
     put_tree "$name" "$(cat <<EOF
@@ -366,11 +365,9 @@ EOF
 )")
     local patch_id; patch_id=$(create_node "PatchObjectNode" '{
         "identityAttribute": "userName",
-        "patchObject": {
-            "operations": [{"operation": "replace", "field": "/password", "value": ""}]
-        },
+        "identityResource": "managed/user",
         "ignoredFields": [],
-        "objectType": "managed/user"
+        "patchAsObject": false
     }')
 
     put_tree "$name" "$(cat <<EOF
@@ -435,9 +432,7 @@ function create_journey_forgotten_username() {
 
     local email_id; email_id=$(create_node "AttributeCollectorNode" '{
         "attributesToCollect": ["mail"],
-        "required": true,
-        "allRequired": true,
-        "validationRules": []
+        "required": true
     }')
     local page_id; page_id=$(create_node "PageNode" "$(cat <<EOF
 {
