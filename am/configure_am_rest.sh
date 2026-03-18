@@ -246,11 +246,12 @@ function create_oauth2_clients() {
         '["client_credentials"]' '["fr:idm:*"]'
 
     # -------------------------------------------------------------------------
-    # idm-resource-server (root realm)
+    # idm-resource-server (alpha realm)
     #   Introspects tokens on behalf of IDM.
+    #   Must be in same realm as the OAuth2 provider used for introspection.
     #   Secret must match rs.client.secret in IDM's authentication.json
     # -------------------------------------------------------------------------
-    _create_confidential_client "$root_url" \
+    _create_confidential_client "$alpha_url" \
         "idm-resource-server" "password" \
         '["client_credentials"]' '["am-introspect-all-tokens","am-introspect-all-tokens-any-realm"]'
 
