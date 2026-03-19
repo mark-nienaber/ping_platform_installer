@@ -64,7 +64,7 @@ EOF
 function configure_identity_store() {
     info "Configuring identity store for realm '${REALM_NAME}'..."
 
-    local store_name="am-identity-store"
+    local store_name="OpenDJ"
     local store_url
     store_url="$(am_realm_url)/realm-config/services/id-repositories/LDAPv3ForOpenDS/${store_name}"
 
@@ -72,17 +72,53 @@ function configure_identity_store() {
     payload=$(cat <<EOF
 {
   "_id": "${store_name}",
-  "sun-idrepo-ldapv3-config-ldap-server": [
-    "${DS_IDREPO_SERVER}:${DS_IDREPO_SERVER_LDAPS_PORT}"
-  ],
-  "sun-idrepo-ldapv3-config-authid": "uid=am-identity-bind-account,ou=admins,${DS_IDREPO_DN}",
-  "sun-idrepo-ldapv3-config-authpw": "${DEFAULT_PASSWORD}",
-  "sun-idrepo-ldapv3-config-organization_name": "${DS_IDREPO_DN}",
-  "sun-idrepo-ldapv3-config-connection-mode": "LDAPS",
-  "sun-idrepo-ldapv3-config-connection_pool_min_size": 1,
-  "sun-idrepo-ldapv3-config-connection_pool_max_size": 10,
-  "openam-idrepo-ldapv3-heartbeat-interval": 10,
-  "openam-idrepo-ldapv3-heartbeat-timeunit": "SECONDS"
+  "ldapsettings": {
+    "sun-idrepo-ldapv3-config-ldap-server": [
+      "${DS_IDREPO_SERVER}:${DS_IDREPO_SERVER_LDAPS_PORT}"
+    ],
+    "sun-idrepo-ldapv3-config-authid": "uid=am-identity-bind-account,ou=admins,${DS_IDREPO_DN}",
+    "sun-idrepo-ldapv3-config-authpw": "${DEFAULT_PASSWORD}",
+    "sun-idrepo-ldapv3-config-organization_name": "${DS_IDREPO_DN}",
+    "sun-idrepo-ldapv3-config-connection-mode": "LDAPS",
+    "sun-idrepo-ldapv3-config-connection_pool_min_size": 1,
+    "sun-idrepo-ldapv3-config-connection_pool_max_size": 10,
+    "sun-idrepo-ldapv3-config-search-scope": "SCOPE_ONE",
+    "sun-idrepo-ldapv3-config-max-result": 1000,
+    "sun-idrepo-ldapv3-config-time-limit": 10,
+    "openam-idrepo-ldapv3-heartbeat-interval": 10,
+    "openam-idrepo-ldapv3-heartbeat-timeunit": "SECONDS",
+    "openam-idrepo-ldapv3-behera-support-enabled": true
+  },
+  "userconfig": {
+    "sun-idrepo-ldapv3-config-users-search-attribute": "fr-idm-uuid",
+    "sun-idrepo-ldapv3-config-users-search-filter": "(objectclass=inetorgperson)",
+    "sun-idrepo-ldapv3-config-people-container-name": "ou",
+    "sun-idrepo-ldapv3-config-people-container-value": "people",
+    "sun-idrepo-ldapv3-config-isactive": "inetuserstatus",
+    "sun-idrepo-ldapv3-config-active": "Active",
+    "sun-idrepo-ldapv3-config-inactive": "Inactive",
+    "sun-idrepo-ldapv3-config-createuser-attr-mapping": ["cn", "sn"],
+    "sun-idrepo-ldapv3-config-user-objectclass": [
+      "iplanet-am-managed-person", "inetuser", "sunFMSAML2NameIdentifier",
+      "inetorgperson", "devicePrintProfilesContainer", "boundDevicesContainer",
+      "iplanet-am-user-service", "iPlanetPreferences", "pushDeviceProfilesContainer",
+      "forgerock-am-dashboard-service", "organizationalperson", "top",
+      "kbaInfoContainer", "person", "sunAMAuthAccountLockout",
+      "oathDeviceProfilesContainer", "webauthnDeviceProfilesContainer",
+      "iplanet-am-auth-configuration-service", "deviceProfilesContainer"
+    ]
+  },
+  "groupconfig": {
+    "sun-idrepo-ldapv3-config-groups-search-attribute": "cn",
+    "sun-idrepo-ldapv3-config-groups-search-filter": "(objectclass=groupOfUniqueNames)",
+    "sun-idrepo-ldapv3-config-group-container-name": "ou",
+    "sun-idrepo-ldapv3-config-group-container-value": "groups",
+    "sun-idrepo-ldapv3-config-uniquemember": "uniqueMember",
+    "sun-idrepo-ldapv3-config-group-objectclass": ["top", "groupofuniquenames"]
+  },
+  "authentication": {
+    "sun-idrepo-ldapv3-config-auth-naming-attr": "uid"
+  }
 }
 EOF
 )
@@ -91,6 +127,56 @@ EOF
         success "Identity store configured"
     else
         error "Failed to configure identity store"
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Configure OAuth2 provider for the root realm (idempotent)
+# The root realm provider is required because the Platform UI OAuth2 clients
+# (end-user-ui, idm-admin-ui) authorize against /am/oauth2/authorize which
+# resolves to the root realm. Without this, login redirects get a 404.
+# -----------------------------------------------------------------------------
+function configure_oauth2_provider_root() {
+    info "Configuring OAuth2 provider for root realm..."
+
+    local oauth2_url="${AM_URL}/json/realms/root/realm-config/services/oauth-oidc"
+
+    # Check if already configured
+    if rest_check_exists "$oauth2_url"; then
+        info "OAuth2 provider already configured in root realm — skipping"
+        return 0
+    fi
+
+    local payload
+    payload=$(cat <<EOF
+{
+  "advancedOAuth2Config": {
+    "passwordGrantAuthService": "[Empty]",
+    "persistentClaims": [],
+    "supportedScopes": [
+      "am-introspect-all-tokens",
+      "am-introspect-all-tokens-any-realm",
+      "fr:idm:*",
+      "openid"
+    ]
+  },
+  "clientsCanSkipConsent": true,
+  "advancedOIDCConfig": {
+    "authorisedOpenIdConnectSSOClients": []
+  },
+  "pluginsConfig": {
+    "oidcClaimsClass": "",
+    "accessTokenModifierClass": ""
+  }
+}
+EOF
+)
+
+    if am_put "$oauth2_url" "$payload"; then
+        success "OAuth2 provider configured in root realm"
+    else
+        error "Failed to configure OAuth2 provider in root realm"
         return 1
     fi
 }
@@ -121,7 +207,7 @@ function configure_oauth2_provider() {
   "usePolicyEngineForScope": false,
   "issueRefreshToken": true,
   "issueRefreshTokenOnRefreshedToken": true,
-  "tokenSigningAlgorithm": "RS256",
+  "tokenSigningAlgorithm": "HS256",
   "tokenCompressionEnabled": false,
   "tokenEncryptionEnabled": false,
   "tlsCertificateBoundAccessTokensEnabled": true,
@@ -133,8 +219,8 @@ function configure_oauth2_provider() {
   "moduleMessageEnabledInPasswordGrant": false,
   "displayNameAttribute": "cn",
   "tokenValidatorClasses": [],
-  "defaultScopes": ["openid", "profile", "email"],
-  "supportedScopes": ["openid", "profile", "email", "address", "phone", "offline_access"],
+  "defaultScopes": [],
+  "supportedScopes": ["fr:idm:*", "openid"],
   "enableRemoteConsent": false,
   "savedConsentAttribute": "iplanet-am-user-oauth2-permissions",
   "clientsCanSkipConsent": true,
@@ -167,6 +253,478 @@ function configure_auth_settings() {
         success "Authentication settings updated"
     else
         warning "Authentication settings update returned non-fatal response — continuing"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Create PingGateway site (idempotent — POST returns 409 if already exists)
+# Required so AM knows about the IG reverse proxy front-end URL.
+# -----------------------------------------------------------------------------
+function configure_ping_gateway_site() {
+    info "Creating PingGateway site..."
+
+    local site_url="${AM_URL}/json/global-config/sites?_action=create"
+    local payload
+    payload=$(cat <<EOF
+{
+  "url": "https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}",
+  "secondaryURLs": ["http://${AM_HOSTNAME}:${TOMCAT_HTTP_PORT}"],
+  "_id": "PingGateway"
+}
+EOF
+)
+
+    if am_post "$site_url" "$payload" "resource=1.0, protocol=1.0" >/dev/null; then
+        success "PingGateway site created"
+    else
+        warning "PingGateway site creation returned non-success — may already exist"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Assign AM server to PingGateway site and set debug logging
+# -----------------------------------------------------------------------------
+function configure_server_site() {
+    info "Assigning AM server to PingGateway site..."
+
+    local server_url="${AM_URL}/json/global-config/servers/01/properties/general"
+    local payload
+    payload=$(cat <<EOF
+{
+  "amconfig.header.site": {
+    "singleChoiceSite": "PingGateway"
+  },
+  "amconfig.header.installdir": {
+    "com.iplanet.services.configpath": {"value": "${AM_DIR}", "inherited": false},
+    "com.iplanet.am.locale": {"value": "en_US", "inherited": false},
+    "com.sun.identity.client.notification.url": {"value": "%SERVER_PROTO%://%SERVER_HOST%:%SERVER_PORT%/%SERVER_URI%/notificationservice", "inherited": true},
+    "com.iplanet.am.util.xml.validating": {"value": "off", "inherited": true}
+  },
+  "amconfig.header.debug": {
+    "com.iplanet.services.debug.level": {"value": "error", "inherited": false},
+    "com.sun.services.debug.mergeall": {"value": "off", "inherited": false},
+    "com.iplanet.services.debug.directory": {"value": "%BASE_DIR%/var/debug", "inherited": true}
+  },
+  "amconfig.header.mailserver": {
+    "com.iplanet.am.smtphost": {"value": "localhost", "inherited": true},
+    "com.iplanet.am.smtpport": {"value": "25", "inherited": true}
+  }
+}
+EOF
+)
+
+    if am_put "$server_url" "$payload" "resource=1.0, protocol=1.0"; then
+        success "Server assigned to PingGateway site"
+    else
+        error "Failed to assign server to PingGateway site"
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Configure IDM Integration Service (global)
+# Links AM to IDM for provisioning via the idm-provisioning client.
+# -----------------------------------------------------------------------------
+function configure_idm_integration_service() {
+    info "Configuring IDM integration service..."
+
+    local url="${AM_URL}/json/global-config/services/idm-integration"
+    local payload
+    payload=$(cat <<EOF
+{
+  "configurationCacheDuration": 0,
+  "provisioningEncryptionKeyAlias": "",
+  "provisioningSigningKeyAlias": "",
+  "jwtSigningCompatibilityMode": false,
+  "provisioningEncryptionAlgorithm": "",
+  "idmDeploymentPath": "openidm",
+  "idmDeploymentUrl": "http://${IDM_HOSTNAME}:${BOOT_PORT_HTTP}",
+  "idmProvisioningClient": "idm-provisioning",
+  "provisioningSigningAlgorithm": "",
+  "provisioningEncryptionMethod": "",
+  "useInternalOAuth2Provider": false,
+  "enabled": true,
+  "provisioningClientScopes": ["fr:idm:*"]
+}
+EOF
+)
+
+    if am_put "$url" "$payload" "resource=1.0, protocol=1.0"; then
+        success "IDM integration service configured"
+    else
+        error "Failed to configure IDM integration service"
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Configure validation service (goto URL whitelist)
+# Must be set in both root and alpha realms so redirects after login work.
+# -----------------------------------------------------------------------------
+function configure_validation_service() {
+    local realm_label=$1
+    local realm_url=$2
+
+    info "Configuring validation service for ${realm_label} realm..."
+
+    local url="${realm_url}/realm-config/services/validation?_action=create"
+    local payload
+    payload=$(cat <<EOF
+{
+  "validGotoDestinations": [
+    "http://${ADMIN_HOSTNAME}:${ADMIN_PORT}/*",
+    "http://${ADMIN_HOSTNAME}:${ADMIN_PORT}/*?*",
+    "http://${LOGIN_HOSTNAME}:${LOGIN_PORT}/*",
+    "http://${LOGIN_HOSTNAME}:${LOGIN_PORT}/*?*",
+    "http://${ENDUSER_HOSTNAME}:${ENDUSER_PORT}/*",
+    "http://${ENDUSER_HOSTNAME}:${ENDUSER_PORT}/*?*",
+    "https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/*",
+    "https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/*?*",
+    "http://${IDM_HOSTNAME}:${BOOT_PORT_HTTP}/*",
+    "http://${IDM_HOSTNAME}:${BOOT_PORT_HTTP}/*?*"
+  ]
+}
+EOF
+)
+
+    if am_post "$url" "$payload" "resource=1.0, protocol=1.0" >/dev/null; then
+        success "Validation service configured for ${realm_label} realm"
+    else
+        warning "Validation service for ${realm_label} may already exist — continuing"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Create CORS service configuration (global)
+# Required for browser-based UI JavaScript calls to AM endpoints.
+# -----------------------------------------------------------------------------
+function configure_cors_service() {
+    info "Creating CORS service configuration..."
+
+    local url="${AM_URL}/json/global-config/services/CorsService/configuration?_action=create"
+    local payload
+    payload=$(cat <<EOF
+{
+  "acceptedHeaders": [
+    "accept-api-version",
+    "authorization",
+    "cache-control",
+    "content-type",
+    "if-match",
+    "if-none-match",
+    "user-agent",
+    "x-forgerock-transactionid",
+    "x-openidm-nosession",
+    "x-openidm-password",
+    "x-openidm-username",
+    "x-requested-with"
+  ],
+  "exposedHeaders": ["WWW-Authenticate"],
+  "acceptedMethods": ["DELETE", "GET", "HEAD", "PATCH", "POST", "PUT"],
+  "acceptedOrigins": [
+    "http://${LOGIN_HOSTNAME}:${LOGIN_PORT}",
+    "http://${ADMIN_HOSTNAME}:${ADMIN_PORT}",
+    "http://${ENDUSER_HOSTNAME}:${ENDUSER_PORT}",
+    "http://${IDM_HOSTNAME}:${BOOT_PORT_HTTP}",
+    "https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}"
+  ],
+  "maxAge": 600,
+  "allowCredentials": true,
+  "enabled": true,
+  "_id": "Cors Configuration"
+}
+EOF
+)
+
+    if am_post "$url" "$payload" "resource=1.0, protocol=1.0" >/dev/null; then
+        success "CORS service configured"
+    else
+        warning "CORS service may already exist — continuing"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Set external login page URL
+# Root realm redirects to the platform login UI; alpha uses default (empty).
+# -----------------------------------------------------------------------------
+function configure_external_login_pages() {
+    info "Setting external login page URLs..."
+
+    # Root realm — redirect to platform login UI, success goes to platform UI
+    local root_auth_url="${AM_URL}/json/realms/root/realm-config/authentication"
+    local root_payload
+    root_payload=$(cat <<EOF
+{
+  "postauthprocess": {
+    "loginSuccessUrl": ["https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/platform-ui/"],
+    "loginFailureUrl": []
+  },
+  "general": {
+    "twoFactorRequired": false,
+    "defaultAuthLevel": 0,
+    "userStatusCallbackPlugins": [],
+    "identityType": ["agent", "user"],
+    "externalLoginPageUrl": "https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/platform-login",
+    "statelessSessionsEnabled": false,
+    "locale": "en_US"
+  }
+}
+EOF
+)
+
+    if am_put "$root_auth_url" "$root_payload" "resource=1.0, protocol=1.0"; then
+        success "External login page set for root realm"
+    else
+        warning "Could not set external login page for root realm"
+    fi
+
+    # Alpha realm — use default (empty external login URL)
+    local alpha_auth_url="$(am_realm_url)/realm-config/authentication"
+    local alpha_payload
+    alpha_payload=$(cat <<EOF
+{
+  "twoFactorRequired": false,
+  "defaultAuthLevel": 0,
+  "userStatusCallbackPlugins": [],
+  "identityType": ["agent", "user"],
+  "externalLoginPageUrl": "",
+  "statelessSessionsEnabled": false,
+  "locale": "en_US"
+}
+EOF
+)
+
+    if am_put "$alpha_auth_url" "$alpha_payload" "resource=1.0, protocol=1.0"; then
+        success "External login page set for alpha realm"
+    else
+        warning "Could not set external login page for alpha realm"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Map self-service trees in the alpha realm
+# Maps registration, login, and password reset to platform journeys.
+# -----------------------------------------------------------------------------
+function configure_self_service_trees() {
+    info "Mapping self-service trees in alpha realm..."
+
+    local url="$(am_realm_url)/realm-config/services/selfServiceTrees?_action=create"
+    local payload
+    payload=$(cat <<EOF
+{
+  "treeMapping": {
+    "registration": "PlatformRegistration",
+    "login": "PlatformLogin",
+    "resetPassword": "PlatformResetPassword"
+  }
+}
+EOF
+)
+
+    if am_post "$url" "$payload" "resource=1.0, protocol=1.0" >/dev/null; then
+        success "Self-service trees mapped"
+    else
+        warning "Self-service tree mapping may already exist — continuing"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Set AM cookie domain for SSO across platform subdomains
+# -----------------------------------------------------------------------------
+function configure_cookie_domain() {
+    info "Setting AM cookie domain..."
+
+    local url="${AM_URL}/json/global-config/services/platform"
+    local payload
+    payload=$(cat <<EOF
+{
+  "cookieDomains": ["${COOKIE_DOMAIN}"],
+  "locale": "en_US"
+}
+EOF
+)
+
+    if am_put "$url" "$payload" "resource=1.0, protocol=1.0"; then
+        success "AM cookie domain set to '${COOKIE_DOMAIN}'"
+    else
+        error "Failed to set AM cookie domain"
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Configure Base URL service (root + alpha)
+# Tells AM the correct external URL (behind IG) for generating redirects.
+# -----------------------------------------------------------------------------
+function configure_base_url_service() {
+    info "Configuring base URL service..."
+
+    local base_payload
+    base_payload=$(cat <<EOF
+{
+  "extensionClassName": "",
+  "fixedValue": "https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}",
+  "contextPath": "/am",
+  "source": "FIXED_VALUE"
+}
+EOF
+)
+
+    # Root realm — create then configure
+    local root_create_url="${AM_URL}/json/realms/root/realm-config/services/baseurl?_action=create"
+    am_post "$root_create_url" '{"extensionClassName":""}' "resource=1.0, protocol=1.0" >/dev/null 2>&1 || true
+
+    local root_url="${AM_URL}/json/realms/root/realm-config/services/baseurl"
+    if am_put "$root_url" "$base_payload" "resource=1.0, protocol=1.0"; then
+        success "Base URL service configured for root realm"
+    else
+        warning "Could not configure base URL service for root realm"
+    fi
+
+    # Alpha realm — create then configure
+    local alpha_create_url="$(am_realm_url)/realm-config/services/baseurl?_action=create"
+    am_post "$alpha_create_url" '{"extensionClassName":""}' "resource=1.0, protocol=1.0" >/dev/null 2>&1 || true
+
+    local alpha_url="$(am_realm_url)/realm-config/services/baseurl"
+    if am_put "$alpha_url" "$base_payload" "resource=1.0, protocol=1.0"; then
+        success "Base URL service configured for alpha realm"
+    else
+        warning "Could not configure base URL service for alpha realm"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Import Agent journey into alpha realm
+# Workaround: alpha's default Agent tree lacks the PageNode fallback that IG
+# needs for agent authentication. The root realm has the correct structure,
+# so we import from a saved export.
+# -----------------------------------------------------------------------------
+function configure_agent_journey() {
+    info "Importing Agent journey into alpha realm..."
+
+    local export_file="${SCRIPT_DIR}/am/misc/Agent-journey-root-realm-export.json"
+    if [[ ! -f "$export_file" ]]; then
+        warning "Agent journey export file not found: $export_file — skipping"
+        return 0
+    fi
+
+    am_authenticate || return 1
+
+    local alpha_base="${AM_URL}/json/realms/root/realms/${REALM_NAME}/realm-config/authentication/authenticationtrees"
+
+    # Parse and import using python3
+    local import_script='
+import json, sys
+
+export = json.load(open(sys.argv[1]))
+agent = export["trees"]["Agent"]
+
+items = []
+
+# Inner nodes first (PageNode children)
+for nid, nconfig in agent.get("innerNodes", {}).items():
+    node_type = nconfig["_type"]["_id"]
+    body = {k: v for k, v in nconfig.items() if k not in ("_rev", "_type", "_outcomes")}
+    items.append(("innerNode", node_type, nid, json.dumps(body)))
+
+# Regular nodes — non-PageNodes first
+for nid, nconfig in agent.get("nodes", {}).items():
+    node_type = nconfig["_type"]["_id"]
+    if node_type != "PageNode":
+        body = {k: v for k, v in nconfig.items() if k not in ("_rev", "_type", "_outcomes")}
+        items.append(("node", node_type, nid, json.dumps(body)))
+
+# PageNodes last (reference inner nodes)
+for nid, nconfig in agent.get("nodes", {}).items():
+    node_type = nconfig["_type"]["_id"]
+    if node_type == "PageNode":
+        body = {k: v for k, v in nconfig.items() if k not in ("_rev", "_type", "_outcomes")}
+        items.append(("node", node_type, nid, json.dumps(body)))
+
+# Tree structure
+tree = agent["tree"]
+tree_body = {
+    "_id": tree["_id"],
+    "entryNodeId": tree["entryNodeId"],
+    "enabled": tree.get("enabled", True),
+    "nodes": tree["nodes"]
+}
+items.append(("tree", "Agent", "Agent", json.dumps(tree_body)))
+
+for kind, ntype, nid, body in items:
+    print(f"{kind}\t{ntype}\t{nid}\t{body}")
+'
+
+    local fail_count=0
+    while IFS=$'\t' read -r kind node_type node_id body; do
+        local url
+        case "$kind" in
+            innerNode|node) url="${alpha_base}/nodes/${node_type}/${node_id}" ;;
+            tree)           url="${alpha_base}/trees/${node_id}" ;;
+        esac
+
+        if ! am_put "$url" "$body" "resource=1.0, protocol=2.1"; then
+            warning "Failed to import ${kind} ${node_type}/${node_id}"
+            ((fail_count++))
+        fi
+    done < <(python3 -c "$import_script" "$export_file")
+
+    if [[ $fail_count -eq 0 ]]; then
+        success "Agent journey imported into alpha realm"
+    else
+        warning "Agent journey import had ${fail_count} failures"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Create IG agent (IdentityGatewayAgent) in alpha realm
+# Required for IG CDSSO integration (CrossDomainSingleSignOnFilter).
+# -----------------------------------------------------------------------------
+function configure_ig_agent() {
+    info "Creating IG agent in alpha realm..."
+
+    local agent_url="$(am_realm_url)/realm-config/agents/IdentityGatewayAgent/igagent"
+
+    # Step 1: Create with initial password
+    local create_payload
+    create_payload=$(cat <<EOF
+{
+  "igTokenIntrospection": "Realm_Subs",
+  "secretLabelIdentifier": null,
+  "userpassword": "${DEFAULT_PASSWORD}"
+}
+EOF
+)
+
+    if ! am_put "$agent_url" "$create_payload" "resource=1.0, protocol=2.1"; then
+        warning "Could not create IG agent — may already exist"
+    fi
+
+    # Step 2: Update with full configuration (CDSSO redirects, status)
+    local update_payload
+    update_payload=$(cat <<EOF
+{
+  "_id": "igagent",
+  "userpassword": "${DEFAULT_PASSWORD}",
+  "secretLabelIdentifier": {"inherited": false, "value": null},
+  "igTokenIntrospection": {"inherited": false, "value": "Realm_Subs"},
+  "igCdssoLoginUrlTemplate": {"inherited": false},
+  "status": {"inherited": false, "value": "Active"},
+  "igCdssoRedirectUrls": {
+    "inherited": false,
+    "value": [
+      "https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/ssosampleapp/cdsso/redirect",
+      "https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/secure/cdsso/redirect"
+    ]
+  }
+}
+EOF
+)
+
+    if am_put "$agent_url" "$update_payload" "resource=1.0, protocol=2.1"; then
+        success "IG agent configured in alpha realm"
+    else
+        warning "Could not update IG agent configuration"
     fi
 }
 
@@ -246,12 +804,13 @@ function create_oauth2_clients() {
         '["client_credentials"]' '["fr:idm:*"]'
 
     # -------------------------------------------------------------------------
-    # idm-resource-server (alpha realm)
+    # idm-resource-server (root realm)
     #   Introspects tokens on behalf of IDM.
-    #   Must be in same realm as the OAuth2 provider used for introspection.
+    #   Must be in root realm because tokens are issued by the root OAuth2
+    #   provider. Uses am-introspect-all-tokens-any-realm to cover all realms.
     #   Secret must match rs.client.secret in IDM's authentication.json
     # -------------------------------------------------------------------------
-    _create_confidential_client "$alpha_url" \
+    _create_confidential_client "$root_url" \
         "idm-resource-server" "password" \
         '["client_credentials"]' '["am-introspect-all-tokens","am-introspect-all-tokens-any-realm"]'
 
@@ -324,14 +883,47 @@ function main() {
     # Configure identity store
     configure_identity_store
 
-    # Configure OAuth2 provider
-    configure_oauth2_provider
+    # PingGateway site + server assignment
+    configure_ping_gateway_site
+    configure_server_site
 
-    # Configure auth settings
-    configure_auth_settings
+    # Configure OAuth2 provider (root realm first, then sub-realm)
+    configure_oauth2_provider_root
+    configure_oauth2_provider
 
     # Create essential OAuth2 clients
     create_oauth2_clients
+
+    # Import Agent journey into alpha realm (non-fatal if it fails)
+    configure_agent_journey || warning "Agent journey import failed (non-fatal)"
+
+    # Create IG agent profile
+    configure_ig_agent
+
+    # IDM integration service
+    configure_idm_integration_service
+
+    # Validation service (goto URL whitelist) — root + alpha
+    configure_validation_service "root"  "${AM_URL}/json/realms/root"
+    configure_validation_service "alpha" "$(am_realm_url)"
+
+    # CORS service
+    configure_cors_service
+
+    # External login page URLs — root + alpha
+    configure_external_login_pages
+
+    # Configure auth settings for alpha realm
+    configure_auth_settings
+
+    # Self-service tree mappings
+    configure_self_service_trees
+
+    # AM cookie domain
+    configure_cookie_domain
+
+    # Base URL service — root + alpha
+    configure_base_url_service
 
     echo
     success "Phase 2 AM REST configuration complete"

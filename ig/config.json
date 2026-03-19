@@ -27,7 +27,7 @@
                         "text/html"
                     ]
                 },
-                "entity": "<html><p><a href='/enduser-login/?realm=/alpha#/service/PlatformLogin'>End user access</a></p><p><a href='/platform-login/?realm=/#/'>Admin access</a></p></html>"
+                "entity": "<html><p><a href='/enduser-ui/?realm=/alpha'>End user access</a></p><p><a href='/platform-ui/?realm=/'>Admin access</a></p></html>"
             }
         },
         {
