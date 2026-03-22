@@ -861,6 +861,15 @@ print(json.dumps([
 
     _create_public_client "$alpha_url" "end-user-ui" "$enduser_ui_scopes" "$enduser_ui_redirects"
     _create_public_client "$root_url"  "end-user-ui" "$enduser_ui_scopes" "$enduser_ui_redirects"
+
+    # -------------------------------------------------------------------------
+    # RCSClient (alpha realm)
+    #   Confidential client for the Remote Consent Service (RCS) server
+    #   Uses client_credentials grant with fr:idm:* scope
+    # -------------------------------------------------------------------------
+    _create_confidential_client "$alpha_url" \
+        "RCSClient" "${DEFAULT_PASSWORD}" \
+        '["client_credentials"]' '["fr:idm:*"]'
 }
 
 # -----------------------------------------------------------------------------
