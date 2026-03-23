@@ -46,6 +46,13 @@
                 "roles" : [
                     "internal/role/platform-provisioning"
                 ]
+            },
+            {
+                "subject" : "(age!RCSClient)",
+                "localUser" : "internal/user/idm-provisioning",
+                "roles" : [
+                    "internal/role/platform-provisioning"
+                ]
             }
         ],
         "anonymousUserMapping" : {
