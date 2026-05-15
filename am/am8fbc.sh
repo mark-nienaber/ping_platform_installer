@@ -243,10 +243,17 @@ function deploy_amfbc_envfile() {
 # -----------------------------------------------------------------------------
 function initialize_fbc_directory() {
     info "Initializing FBC directory structure..."
-    
+
+    # Pre-seed the AM config-dir pointer so AM resolves its config to
+    # ${AM_FBC} (default ${BASE_INSTALL_DIR}/${AM_CONTEXT}) instead of
+    # the Amster default ~/${AM_CONTEXT}.
+    mkdir -p "${AM_CFG_DIR}"
+    echo "${AM_FBC}" > "${AM_CFG_DIR}/AMConfig_${AM_CONTEXT}"
+    info "AM config-dir pointer: ${AM_CFG_DIR}/AMConfig_${AM_CONTEXT} -> ${AM_FBC}"
+
     # Create FBC home directory
     mkdir -p "$AM_FBC"
-    
+
     # Create required subdirectories
     local required_dirs=(
         "security"

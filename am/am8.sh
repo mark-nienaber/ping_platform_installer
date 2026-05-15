@@ -200,6 +200,23 @@ function clear_am() {
     info "Deleting old AM files from ${TOMCAT_WEBAPPS_DIR}..."
     rm -rf "${TOMCAT_WEBAPPS_DIR}/am*" ${AMSTER_DIR} && success "Old AM files removed." || error "Failed to remove old AM files"
 
+    # Relocate AM's config dir from the Amster default (\$HOME/openam) to
+    # AM_DIR (e.g. /ping/openam) via a symlink. Amster's configurator
+    # hardcodes \$HOME/openam regardless of the pointer file, so the
+    # cleanest portable fix is to make \$HOME/openam itself resolve to
+    # AM_DIR. Writes go through the symlink; reads via the pointer (which
+    # we also seed below) land in the same place.
+    rm -rf "${HOME}/openam"
+    mkdir -p "${AM_DIR}"
+    ln -s "${AM_DIR}" "${HOME}/openam"
+    info "AM config dir relocated: ${HOME}/openam -> ${AM_DIR}"
+
+    # Seed the AM config-dir pointer too, so AM's webapp resolves the
+    # config dir cleanly on startup (it reads this on Tomcat init).
+    mkdir -p "${AM_CFG_DIR}"
+    echo "${AM_DIR}" > "${AM_CFG_DIR}/AMConfig_${AM_CONTEXT}"
+    info "AM config-dir pointer pre-seeded: ${AM_CFG_DIR}/AMConfig_${AM_CONTEXT} -> ${AM_DIR}"
+
     info "Deploying new AM WAR..."
     cp "${AM_WAR}" "${TOMCAT_WEBAPPS_DIR}/${AM_CONTEXT}.war" && success "New AM WAR copied to webapps." || error "Failed to copy AM WAR"
 
@@ -309,10 +326,13 @@ function setup_amster() {
 # ========================================
 function run_amster() {
     info "Running Amster install ..."
-    
+
     # Ensure JAVA_HOME is set for Amster
     ensure_java_home || return 1
-    
+    # (Note: AM config-dir pointer is pre-seeded in clear_am() before the
+    # WAR is deployed — AM resolves its config location at webapp init,
+    # not at Amster-install time.)
+
 "${AMSTER_DIR}/amster" <<EOF
 install-openam \
   --serverUrl ${AM_URL} \

@@ -657,10 +657,12 @@ function start_ig() {
         warning "env.sh not found at $IG_CFG_DIR/bin/env.sh - agent auth may not work"
     fi
 
-    # Start IG
+    # Start IG. PingGateway's start.sh reads the instance dir from argv[1]
+    # (NOT from $IG_INSTANCE_DIR); without an arg it falls back to $HOME/.openig,
+    # which is wrong when IG_CFG_DIR is anywhere else (e.g. /ping/openig).
     cd "$IG_DIR"
-    info "Executing start.sh..."
-    nohup ./bin/start.sh > /tmp/ig-startup-$.log 2>&1 &
+    info "Executing start.sh with instance dir: $IG_CFG_DIR"
+    nohup ./bin/start.sh "$IG_CFG_DIR" > /tmp/ig-startup-$$.log 2>&1 &
     local ig_pid=$!
     
     # Save PID
