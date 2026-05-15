@@ -14,3 +14,4 @@ CLAUDE.md
 .install-state
 logs/
 docs/
+bin/migrate-pingds-to-pingadmin.sh
