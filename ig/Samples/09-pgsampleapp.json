@@ -1,0 +1,58 @@
+{
+  "comment": "Sample app protected by the native PingAuthorizeFilter (2026.3). Replaces the legacy Groovy-based /pazsampleapp route with PAZ's first-class Sideband API integration. Both routes coexist — remove 07-paz-sample-app.json when the native one is fully verified.",
+  "name": "pgsampleapp",
+  "baseURI": "http://{{APP_HOSTNAME}}:{{IG_SAMPLE_APP_HTTP_PORT}}",
+  "condition": "${find(request.uri.path, '(?:^/pgsampleapp)')}",
+  "heap": [
+    {
+      "name": "SystemAndEnvSecretStore-pg",
+      "type": "SystemAndEnvSecretStore",
+      "config": {
+        "format": "BASE64"
+      }
+    }
+  ],
+  "handler": {
+    "type": "Chain",
+    "config": {
+      "filters": [
+        {
+          "comment": "Strip /pgsampleapp prefix so the backend sees /home, /login, etc.",
+          "type": "UriPathRewriteFilter",
+          "config": {
+            "mappings": {
+              "/pgsampleapp": "/home"
+            },
+            "failureHandler": {
+              "type": "StaticResponseHandler",
+              "config": {
+                "status": 500,
+                "reason": "Internal Server Error",
+                "entity": "URI rewrite failed"
+              }
+            }
+          }
+        },
+        {
+          "comment": "Native PAZ integration via Sideband API. Calls PAZ for both inbound (request) and outbound (response) moderation.",
+          "type": "PingAuthorizeFilter",
+          "config": {
+            "gatewayServiceUri": "https://{{PAZ_HOSTNAME}}:{{PAZ_HTTPS_PORT}}",
+            "secretsProvider": "SystemAndEnvSecretStore-pg",
+            "gatewayCredentialSecretId": "paz.sideband.secret.id",
+            "sharedSecretHeaderName": "{{PAZ_SIDEBAND_HEADER_NAME}}",
+            "sidebandHandler": "TrustAllClientHandler"
+          }
+        },
+        {
+          "comment": "Rewrite any Location header from the backend so redirects stay on PingGateway.",
+          "type": "LocationHeaderFilter",
+          "config": {
+            "baseURI": "https://{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}/"
+          }
+        }
+      ],
+      "handler": "ReverseProxyHandler"
+    }
+  }
+}

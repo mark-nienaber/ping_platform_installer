@@ -7,6 +7,22 @@
     "config": {
       "filters": [
         {
+          "name": "PreserveOrInjectXForwarded",
+          "comment": "If an upstream proxy (e.g. a load balancer in front of IG) already set X-Forwarded-Host, leave it and the matching Proto/Port alone — they describe the URL the client actually called and AM uses them to construct iss / OIDC discovery URLs. If the headers are NOT present, the request came directly to IG, so inject defaults pointing at this IG ingress.",
+          "type": "ScriptableFilter",
+          "config": {
+            "type": "application/x-groovy",
+            "source": [
+              "if (!request.headers.containsKey('X-Forwarded-Host')) {",
+              "    request.headers.add('X-Forwarded-Host', '{{PLATFORM_HOSTNAME}}:{{IG_HTTPS_PORT}}')",
+              "    request.headers.add('X-Forwarded-Proto', 'https')",
+              "    request.headers.add('X-Forwarded-Port', '{{IG_HTTPS_PORT}}')",
+              "}",
+              "return next.handle(context, request)"
+            ]
+          }
+        },
+        {
           "comment": "Always redirect to IG rather than AM",
           "type": "LocationHeaderFilter",
           "config": {

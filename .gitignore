@@ -9,3 +9,8 @@ old-software/
 # Claude Code config (local only)
 .claude/
 CLAUDE.md
+
+# Installer-generated state + logs (local only)
+.install-state
+logs/
+docs/

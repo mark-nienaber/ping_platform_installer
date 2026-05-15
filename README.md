@@ -1,164 +1,80 @@
+# Ping Identity Skills Repository
 
-# 🛠️ Ping Identity Platform 8 — Installation Guide
+This repository supports both Claude and Codex packaging without duplicating the underlying product documentation.
 
-This guide documents how to install the **Ping Identity Platform 8** using the provided automated scripts.
+## Layout
 
-Components installed:
+- `claude-skills/`
+  Canonical product documentation. These markdown files are the authoritative knowledge base. The Claude installer symlinks them into target projects and the Codex skill generator reads from here.
 
-- **Ping Directory Server (DS)**
-- **Ping Access Management (AM)**
-- **Ping Identity Management (IDM)**
-- **Ping Identity Gateway (IG)**
-- **Platform UI**
+- `codex-skills/`
+  Codex-native skill folders generated from `claude-skills/` by `scripts/generate_codex_skills.py`. Edit `claude-skills/` first, then regenerate.
 
-The full environment is orchestrated using `install_platform8.sh`, run from the project root directory.
+- `plugins/`
+  Shared plugins that carry both Claude metadata (`.claude-plugin/`) and Codex metadata (`.codex-plugin/`).
+  - `plugins/architecture-diagrams/` — diagram creation plugin
 
----
+- `scripts/`
+  Repo automation, including Codex skill generation.
 
-## ✅ Step 1: Review Environment Configuration
+- `docs/agents/`
+  Collaboration wrappers, prompt templates, and operator guidance for asking Claude or Codex narrow cross-check questions.
 
-The installation relies on settings defined in `platformconfig.env` located in the root directory.
+- `docs/`
+  Source reference material used to build and maintain the skill content.
 
-> ❗ **This file must be reviewed and updated before proceeding.**
+## Install Targets
 
-Ensure the following:
-- Fully qualified hostnames and ports are correctly defined
-- LDAP root suffixes, realm names, and passwords are appropriate for your environment
-- Certificates, DS bind accounts, and paths reflect your intended layout
+### Claude
 
----
-
-## 📂 Step 2: Review Preconfigured IDM Files
-
-The `idm/` directory includes configuration files that will be injected during install:
-
-- `repo.ds.json` — DS connection and repo setup
-- `authentication.json`, `managed.json` — object model and auth flow definitions
-- `servletfilter-cors.json` — CORS policies
-- `ui-configuration.json`, `ui-themerealm.json` — branding and theming
-
-> 🧩 Modify these to suit your directory structure, realm naming, and business logic.
-
----
-
-## ⚙️ Step 3: Deploy and Validate `setenv.sh`
-
-Tomcat’s environment configuration is managed using `setenv.sh`.
-
-Steps:
-1. Copy from `misc/setenv.sh` to `$TOMCAT_HOME/bin/setenv.sh`
-2. Confirm and edit:
-   ```bash
-   -Djavax.net.ssl.trustStore=/home/fradmin/secure/security/keystores/truststore
-   -Djavax.net.ssl.trustStorePassword=changeit
-   -Djavax.net.ssl.trustStoreType=jks
-   ```
-3. Ensure this file is **executable** and **present before any AM deployment** to Tomcat.
-
----
-
-## 📦 Step 4: Place Required Software Files
-
-Manually place platform packages under `software/`:
-
-| Product | Directory | Required Files |
-|---------|-----------|----------------|
-| DS      | `software/ds/` | `DS-8.0.0.zip` |
-| AM      | `software/am/` | `AM-8.0.1.war`, extracted `Amster-8.0.1/` directory |
-| IDM     | `software/idm/` | `IDM-8.0.0.zip` |
-| IG      | `software/ig/` | Optional config files |
-| UI      | `software/ui/` | Optional static files or UI zip |
-
-> 📁 Installation will fail if software artifacts are missing or incorrectly located.
-
----
-
-## 🧰 Step 5: Ensure Prerequisites Are Met
-
-### 🖥️ Operating System
-
-- **CentOS 9** or a compatible Linux distribution
-
-### ☕ Java
-
-- **Java 21** must be installed
-  - Use `misc/updatejava21.sh` to install and configure
-  - `java` and `javac` should be available in `PATH`
-
-### 🐱 Tomcat
-
-- **Apache Tomcat 10** is required
-  - Use `misc/updatetomcat10.sh` to download and configure
-  - Ensure `$TOMCAT_HOME` is defined correctly
-
-### 📛 Hostname Resolution
-
-Add all hostnames used in your `platformconfig.env` to your `/etc/hosts` file.  
-For example:
+Install global Claude skills into `~/.claude/` and update `~/.claude/CLAUDE.md`:
 
 ```bash
-127.0.0.1  am.example.com
-127.0.0.1  openidm.example.com
-127.0.0.1  idrepo1.example.com
-127.0.0.1  amconfig1.example.com
-127.0.0.1  cts1.example.com
-127.0.0.1  platform.example.com
-
-
+./setup-claude.sh
+./setup-claude.sh pingam pingone-aic
 ```
 
-> ⚠️ Failing to configure `/etc/hosts` may result in certificate and hostname mismatch errors.
+This makes the skills available in every Claude session on this machine.
 
----
-
-## 🚀 Step 6: Run the Platform Installer
-
-From the root of the install project, execute:
+Push skills to a directory (for remote servers or SSH sessions):
 
 ```bash
-chmod +x install_platform8.sh ds/ds8.sh am/am8.sh idm/idm8.sh ig/ig8.sh ui/platformui.sh
-./install_platform8.sh
+./setup-claude.sh --push /path/to/dir
+./setup-claude.sh --push /path/to/dir pingam pingone-aic
 ```
 
-This orchestrates the following:
+This copies the actual files (not symlinks) and creates/updates a CLAUDE.md in the target directory.
 
-1. **Directory Server (DS)** setup: config, CTS, and IDRepo stores
-2. **Access Management (AM)** deployment with Amster config
-3. **Identity Management (IDM)** setup and repo linkage
-4. **Identity Gateway (IG)** routing and protection
-5. **Platform UI** (if configured)
+### Codex Skills
 
----
+Install global Codex skills into `~/.codex/skills`:
 
-## 🤖 Claude Code Skills
+```bash
+./setup-codex.sh list
+./setup-codex.sh all
+./setup-codex.sh pingam pingone-aic ping-identity-router
+```
 
-This project includes bundled Ping Identity product skills for Claude Code, located in `.claude/ping-skills/`. These give Claude deep context about each platform component when you ask questions or request code generation.
+This makes the skills available in every Codex session that uses the default `~/.codex` home.
 
-| Skill | Coverage |
-|-------|----------|
-| `pingam/` | Auth trees, OAuth2/OIDC, sessions, realms, secret stores, scripting, SAML2, MFA |
-| `pingidm/` | Managed objects, sync, connectors, scripting, scheduler, REST API |
-| `pingds/` | LDAP/HDAP, replication, configuration, schema, operations |
-| `pinggateway/` | Routes, filters, authentication, security & secrets, operations |
-| `pingauthorize/` | Policies, SCIM, PDP/PEP, gateway integration |
-| `ping-platform/` | Platform architecture, Kubernetes deployment, operations |
-| `pingone-aic/` | AIC tenants, ESVs, journeys, governance, applications |
-| `ping-sdks/` | Android, iOS, and JavaScript SDK usage |
+### Codex Plugins
 
-Claude will automatically use these skills when working in this project. No setup required.
+Link repo plugins into `~/plugins` and register them in `~/.agents/plugins/marketplace.json`:
 
----
+```bash
+./setup-codex-plugin.sh list
+./setup-codex-plugin.sh architecture-diagrams
+```
 
-## 📎 Summary
+## Collaboration Wrappers
 
-| Step | Action |
-|------|--------|
-| 1 | Review and complete `platformconfig.env` |
-| 2 | Review IDM config files |
-| 3 | Copy and verify `setenv.sh` in Tomcat |
-| 4 | Place software under `software/` directories |
-| 5 | Confirm Java 21, Tomcat 10, and CentOS 9 |
-| 6 | Update `/etc/hosts` with service names |
-| 7 | Run `install_platform8.sh` to deploy platform |
+Use the checked-in wrappers when you want one model to ask the other a bounded question.
 
----
+```bash
+scripts/ask-claude.sh --healthcheck
+scripts/ask-codex.sh --healthcheck
+```
+
+Prompt templates:
+- `docs/agents/prompts/CODEX_ASK_CLAUDE_PROMPT_TEMPLATE.md`
+- `docs/agents/prompts/CLAUDE_ASK_CODEX_PROMPT_TEMPLATE.md`

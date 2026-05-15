@@ -20,6 +20,8 @@ LICENSE_FILE="${PAZ_LICENSE_FILE}"
 ROOT_USER_DN="${PAZ_ROOT_USER_DN}"
 ROOT_USER_PASSWORD="${PAZ_ROOT_USER_PASSWORD}"
 DECISION_POINT_SHARED_SECRET="${PAZ_DECISION_POINT_SHARED_SECRET}"
+SIDEBAND_SHARED_SECRET="${PAZ_SIDEBAND_SECRET}"
+SIDEBAND_HEADER_NAME="${PAZ_SIDEBAND_HEADER_NAME:-CLIENT-TOKEN}"
 
 # Load shared logging library
 _LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
@@ -525,6 +527,63 @@ function configure_pas_to_use_pap() {
 }
 
 # -----------------------------------------------------------------------------
+# Configure the Sideband API for native PingGateway integration
+# -----------------------------------------------------------------------------
+# PingGateway 2026.3 introduced the native PingAuthorizeFilter which talks to
+# the PingAuthorize Sideband API (/sideband/request). This function:
+#   1. Creates the sideband shared secret 'pg-sideband' with value $SIDEBAND_SHARED_SECRET
+#   2. Sets request-context-method=state on the Sideband API HTTP Servlet Extension
+#   3. Attaches 'pg-sideband' to the extension's shared-secrets list (additive)
+# The matching base64-encoded value is installed into ~/.openig/bin/env.sh by
+# ig/ig8.sh (via the {{PAZ_SIDEBAND_SECRET_B64}} placeholder).
+function configure_sideband_api() {
+    info "Configuring PingAuthorize Sideband API for native PingGateway integration..."
+    cd "$PAZ_DIR"
+
+    # 1. Create the sideband shared secret used by PingGateway
+    if ./bin/dsconfig create-sideband-api-shared-secret \
+        --secret-name "pg-sideband" \
+        --set "shared-secret:${SIDEBAND_SHARED_SECRET}" \
+        --bindDN "$ROOT_USER_DN" \
+        --bindPassword "$ROOT_USER_PASSWORD" \
+        --trustAll \
+        --no-prompt 2>&1; then
+        success "Sideband shared secret 'pg-sideband' created"
+    else
+        if ./bin/dsconfig list-sideband-api-shared-secrets \
+            --bindDN "$ROOT_USER_DN" \
+            --bindPassword "$ROOT_USER_PASSWORD" \
+            --trustAll --no-prompt 2>&1 | grep -q "pg-sideband"; then
+            info "Sideband shared secret 'pg-sideband' already exists"
+        else
+            error "Failed to create sideband shared secret 'pg-sideband'"
+            return 1
+        fi
+    fi
+
+    # 2. Configure the Sideband API HTTP Servlet Extension
+    #    - request-context-method=state enables stateful context across inbound/outbound
+    #    - shared-secret-header-name is driven by PAZ_SIDEBAND_HEADER_NAME in
+    #      platformconfig.env. PingAuthorize's true default is CLIENT-TOKEN; many
+    #      deployments customise this (PDG-TOKEN, x-shared-secret, etc.) and the
+    #      value MUST match PingGateway's sharedSecretHeaderName on the filter.
+    #    - shared-secrets += pg-sideband (additive, preserves any existing entries)
+    if ./bin/dsconfig set-http-servlet-extension-prop \
+        --extension-name "Sideband API" \
+        --set request-context-method:state \
+        --set "shared-secret-header-name:${SIDEBAND_HEADER_NAME}" \
+        --add "shared-secrets:pg-sideband" \
+        --bindDN "$ROOT_USER_DN" \
+        --bindPassword "$ROOT_USER_PASSWORD" \
+        --trustAll \
+        --no-prompt 2>&1; then
+        success "Sideband API extension configured (header=${SIDEBAND_HEADER_NAME}, request-context-method=state, pg-sideband attached)"
+    else
+        warning "Sideband API extension configuration may have already been applied"
+    fi
+}
+
+# -----------------------------------------------------------------------------
 # Display summary
 # -----------------------------------------------------------------------------
 function show_summary() {
@@ -595,6 +654,9 @@ function main() {
 
     # Configure PAS to use PAP
     configure_pas_to_use_pap
+
+    # Configure the Sideband API for native PingGateway integration
+    configure_sideband_api
 
     # Show summary
     show_summary

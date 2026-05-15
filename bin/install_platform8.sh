@@ -1072,7 +1072,7 @@ function run_phase2() {
     step_end
 
     step_begin "Deploy PingAuthorize (optional)"
-    configure_paz
+    #configure_paz
     step_end
 
     step_begin "Deploy Platform UI"

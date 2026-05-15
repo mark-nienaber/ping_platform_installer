@@ -371,9 +371,13 @@ function install_ig() {
         return 1
     fi
 
-    # Dynamically detect the extracted directory name
-    # Look for directory that starts with "identity-gateway" or "PingGateway"
-    local EXTRACTED_IG_DIR=$(find "${BASE_INSTALL_DIR}" -maxdepth 1 -type d -name "*identity-gateway*" -o -name "*PingGateway*" | head -n 1)
+    # Dynamically detect the extracted directory name.
+    # PingGateway 2025.x ZIPs unpacked to "identity-gateway-<version>".
+    # PingGateway 2026.x ZIPs unpack to "ping-gateway-<version>" (lowercase, hyphenated).
+    # We match all known patterns so the script works across versions.
+    local EXTRACTED_IG_DIR=$(find "${BASE_INSTALL_DIR}" -maxdepth 1 -type d \
+        \( -iname "*identity-gateway*" -o -iname "*PingGateway*" -o -iname "*ping-gateway*" \) \
+        | head -n 1)
 
     if [[ -z "$EXTRACTED_IG_DIR" || ! -d "$EXTRACTED_IG_DIR" ]]; then
         error "Could not find extracted IG directory in ${BASE_INSTALL_DIR}"
@@ -462,6 +466,21 @@ function replace_placeholders() {
     # Replace PingAuthorize placeholders
     sed -i "s|{{PAZ_HOSTNAME}}|${PAZ_HOSTNAME:-paz.example.com}|g" "$file" || { error "Failed to replace PAZ_HOSTNAME in $file"; return 1; }
     sed -i "s|{{PAZ_HTTPS_PORT}}|${PAZ_HTTPS_PORT:-7443}|g" "$file" || { error "Failed to replace PAZ_HTTPS_PORT in $file"; return 1; }
+
+    # Sideband header name — must match what paz.sh configured on the
+    # PAZ Sideband API HTTP Servlet Extension (shared-secret-header-name).
+    sed -i "s|{{PAZ_SIDEBAND_HEADER_NAME}}|${PAZ_SIDEBAND_HEADER_NAME:-CLIENT-TOKEN}|g" "$file" || { error "Failed to replace PAZ_SIDEBAND_HEADER_NAME in $file"; return 1; }
+
+    # Replace PAZ Sideband shared secret (base64-encoded at install time for
+    # SystemAndEnvSecretStore consumption by the native PingAuthorizeFilter).
+    # PAZ_SIDEBAND_SECRET is the single source of truth — set in platformconfig.env.
+    if [[ -z "${PAZ_SIDEBAND_SECRET:-}" ]]; then
+        error "PAZ_SIDEBAND_SECRET is not set — add it to platformconfig.env"
+        return 1
+    fi
+    local paz_sideband_b64
+    paz_sideband_b64=$(printf '%s' "${PAZ_SIDEBAND_SECRET}" | base64 -w0)
+    sed -i "s|{{PAZ_SIDEBAND_SECRET_B64}}|${paz_sideband_b64}|g" "$file" || { error "Failed to replace PAZ_SIDEBAND_SECRET_B64 in $file"; return 1; }
 
     success "Placeholders replaced in $(basename "$file")"
 }
@@ -552,6 +571,8 @@ function copy_ig_files() {
     if [[ -f "$env_src" ]]; then
         mkdir -p "$IG_CFG_DIR/bin"
         if cp "$env_src" "$env_dest"; then
+            # Template placeholders (PAZ_SIDEBAND_SECRET_B64 etc.)
+            replace_placeholders "$env_dest"
             chmod 600 "$env_dest"
             success "env.sh deployed to $env_dest"
         else
