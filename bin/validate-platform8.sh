@@ -26,7 +26,7 @@ for arg in "$@"; do
 done
 
 # Load configuration
-echo "[DEBUG] Loading configuration from ../platformconfig.env"
+echo "[DEBUG] Loading configuration from ./platformconfig.env"
 if [[ ! -f "./platformconfig.env" ]]; then
     echo "[ERROR] Configuration file ./platformconfig.env not found"
     exit 1
@@ -223,6 +223,14 @@ function validate_json() {
     fi
 }
 
+function find_first_file() {
+    local directory=$1
+    shift
+
+    [[ -d "$directory" ]] || return 0
+    find "$directory" -type f "$@" 2>/dev/null | head -n 1
+}
+
 # -----------------------------------------------------------------------------
 # Environment validation
 # -----------------------------------------------------------------------------
@@ -346,18 +354,26 @@ function validate_configuration() {
 # -----------------------------------------------------------------------------
 function validate_software_files() {
     info "Validating Software Files"
+
+    local ds_zip am_war amster_zip idm_zip ig_zip ui_zip
+    ds_zip=$(find_first_file "${DS_SOFTWARE_DIR:-}" -name "DS*.zip")
+    am_war=$(find_first_file "${AM_SOFTWARE_DIR:-}" -name "AM*.war")
+    amster_zip=$(find_first_file "${AMSTER_SOFTWARE_DIR:-}" -name "Amster-*.zip")
+    idm_zip=$(find_first_file "${IDM_SOFTWARE_DIR:-}" \( -name "IDM*.zip" -o -name "openidm*.zip" \))
+    ig_zip=$(find_first_file "${IG_SOFTWARE_DIR:-}" -name "PingGateway*.zip")
+    ui_zip=$(find_first_file "${UI_SOFTWARE_DIR:-}" -name "PlatformUI*.zip")
     
     # Check software files exist and have correct format
-    check_warn "DS ZIP exists" '[[ -f "$DS_ZIP_FILE" ]]'
-    [[ -f "$DS_ZIP_FILE" ]] && check_warn "DS ZIP is valid" 'unzip -t "$DS_ZIP_FILE" 2>&1 | grep -q "No errors"'
+    check_warn "DS ZIP exists" '[[ -n "$ds_zip" && -f "$ds_zip" ]]'
+    [[ -n "$ds_zip" && -f "$ds_zip" ]] && check_warn "DS ZIP is valid" 'unzip -t "$ds_zip" 2>&1 | grep -q "No errors"'
     
-    check_warn "AM WAR exists" '[[ -f "$AM_WAR" ]]'
-    [[ -f "$AM_WAR" ]] && check_warn "AM WAR is valid" 'unzip -t "$AM_WAR" 2>&1 | grep -q "No errors"'
+    check_warn "AM WAR exists" '[[ -n "$am_war" && -f "$am_war" ]]'
+    [[ -n "$am_war" && -f "$am_war" ]] && check_warn "AM WAR is valid" 'unzip -t "$am_war" 2>&1 | grep -q "No errors"'
     
-    check_warn "Amster ZIP exists" '[[ -f "$AMSTER_ZIP" ]]'
-    check_warn "IDM ZIP exists" '[[ -f "$IDM_ZIP" ]]'
-    check_warn "IG ZIP exists" '[[ -f "$IG_ZIP" ]]'
-    check_warn "UI ZIP exists" '[[ -f "$UI_ZIP" ]]'
+    check_warn "Amster ZIP exists" '[[ -n "$amster_zip" && -f "$amster_zip" ]]'
+    check_warn "IDM ZIP exists" '[[ -n "$idm_zip" && -f "$idm_zip" ]]'
+    check_warn "IG ZIP exists" '[[ -n "$ig_zip" && -f "$ig_zip" ]]'
+    check_warn "UI ZIP exists" '[[ -n "$ui_zip" && -f "$ui_zip" ]]'
     
     echo
 }
@@ -407,7 +423,8 @@ function validate_json_configs() {
     info "Validating JSON Configuration Files"
     
     # AM Journey files
-    if [[ -d "$AM_JOURNEYS_DIR" ]]; then
+    local am_journeys_dir="${AM_JOURNEYS_DIR:-${SCRIPT_DIR}/am/journeys}"
+    if [[ -d "$am_journeys_dir" ]]; then
         local json_count=0
         local valid_count=0
         
@@ -420,7 +437,7 @@ function validate_json_configs() {
                 ((FAILED_CHECKS++))
                 ((TOTAL_CHECKS++))
             fi
-        done < <(find "$AM_JOURNEYS_DIR" -name "*.json" -print0 2>/dev/null)
+        done < <(find "$am_journeys_dir" -name "*.json" -print0 2>/dev/null)
         
         if [[ $json_count -gt 0 ]]; then
             if [[ $valid_count -eq $json_count ]]; then
@@ -458,7 +475,12 @@ function validate_system_resources() {
     
     # Disk space
     local required_gb=20
-    local available_gb=$(df -BG "${BASE_INSTALL_DIR%/*}" 2>/dev/null | awk 'NR==2 {print $4}' | sed 's/G//' || echo 0)
+    local df_target="$BASE_INSTALL_DIR"
+    if [[ ! -e "$df_target" ]]; then
+        df_target=$(dirname "$df_target")
+    fi
+    [[ -n "$df_target" ]] || df_target="/"
+    local available_gb=$(df -BG "$df_target" 2>/dev/null | awk 'NR==2 {print $4}' | sed 's/G//' || echo 0)
     
     ((TOTAL_CHECKS++))
     if [[ $available_gb -ge $required_gb ]]; then
