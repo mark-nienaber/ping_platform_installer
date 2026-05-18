@@ -54,6 +54,12 @@ _RUN_PHASE2=false
 _RUN_PHASE3=false
 _FORCE=false
 
+# PingAuthorize is an optional component. Decision is made at the start of
+# the install: explicit flag (--with-paz/--no-paz) or env (INSTALL_PAZ=true|
+# false) win; otherwise the user is prompted when running interactively;
+# otherwise it defaults to NOT installed. "" = undecided until decide_paz().
+_INSTALL_PAZ="${INSTALL_PAZ:-}"
+
 function setup_logging() {
     sudo mkdir -p "$LOG_DIR"
     sudo chown "$USER:$USER" "$LOG_DIR"
@@ -93,6 +99,12 @@ function _usage() {
     echo "  --phase3  Sample content: journeys + test users"
     echo "  --force   Re-run even if phase already marked complete"
     echo ""
+    echo "  --with-paz  Install the optional PingAuthorize component"
+    echo "  --no-paz    Skip PingAuthorize"
+    echo "              (if neither is given, you are prompted when running"
+    echo "               interactively; non-interactive default is --no-paz."
+    echo "               Env var INSTALL_PAZ=true|false also works.)"
+    echo ""
 }
 
 function parse_args() {
@@ -111,6 +123,8 @@ function parse_args() {
             --phase2) _RUN_PHASE2=true; has_phase=true ;;
             --phase3) _RUN_PHASE3=true; has_phase=true ;;
             --force)  _FORCE=true ;;
+            --with-paz) _INSTALL_PAZ=true ;;
+            --no-paz)   _INSTALL_PAZ=false ;;
             --help|-h)
                 _usage
                 exit 0
@@ -129,6 +143,36 @@ function parse_args() {
         echo "Error: --force requires a phase argument."
         _usage
         exit 1
+    fi
+}
+
+function decide_paz() {
+    # Resolve the PingAuthorize install decision once, at the start.
+    # Precedence: explicit flag/env (_INSTALL_PAZ already true/false) >
+    # interactive prompt (stdin is a TTY) > non-interactive default (false).
+    if [[ "$_INSTALL_PAZ" == "true" || "$_INSTALL_PAZ" == "false" ]]; then
+        info "PingAuthorize: ${_INSTALL_PAZ} (from flag/env)"
+        return 0
+    fi
+
+    if [[ -t 0 ]]; then
+        echo ""
+        echo "──────────────────────────────────────────────────────────────"
+        echo "  PingAuthorize is an OPTIONAL component of this platform."
+        echo "  It adds fine-grained authorization (PAZ server + policy"
+        echo "  editor). DS, AM, IDM, IG and the UIs are installed either way."
+        echo "──────────────────────────────────────────────────────────────"
+        local reply=""
+        read -r -p "  Install PingAuthorize? [y/N]: " reply
+        case "${reply}" in
+            [Yy]|[Yy][Ee][Ss]) _INSTALL_PAZ=true ;;
+            *)                  _INSTALL_PAZ=false ;;
+        esac
+        echo ""
+    else
+        # Non-interactive (e.g. nohup/CI) and no flag given → safe default
+        _INSTALL_PAZ=false
+        info "PingAuthorize: false (non-interactive default; use --with-paz to include)"
     fi
 }
 
@@ -1072,7 +1116,11 @@ function run_phase2() {
     step_end
 
     step_begin "Deploy PingAuthorize (optional)"
-    #configure_paz
+    if [[ "${_INSTALL_PAZ}" == "true" ]]; then
+        configure_paz
+    else
+        info "PingAuthorize not selected — skipping (re-run with --with-paz to add it)"
+    fi
     step_end
 
     step_begin "Deploy Platform UI"
@@ -1139,6 +1187,9 @@ trap 'warning "Script interrupted"; exit 130' INT TERM
 # Parse command-line arguments
 parse_args "$@"
 
+# Decision point: PingAuthorize (optional) — resolved before any phase runs
+decide_paz
+
 # Initialize logging
 setup_logging
 
@@ -1147,6 +1198,7 @@ info "Started at $(date)"
 info "Log file: $LOG_FILE"
 info "Phases:   Phase1=${_RUN_PHASE1} Phase2=${_RUN_PHASE2} Phase3=${_RUN_PHASE3}"
 info "Force:    ${_FORCE}"
+info "PingAuthorize: ${_INSTALL_PAZ}"
 info "Realm:    ${REALM_NAME:-alpha}"
 info "DS instances: config=${DS_CONFIG_COUNT:-1} cts=${DS_CTS_COUNT:-1} idrepo=${DS_IDREPO_COUNT:-1}"
 
