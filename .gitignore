@@ -15,3 +15,5 @@ CLAUDE.md
 logs/
 docs/
 bin/migrate-pingds-to-pingadmin.sh
+.codex/
+.codex-staging/
