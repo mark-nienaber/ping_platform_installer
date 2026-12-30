@@ -188,7 +188,7 @@ function start_idm() {
     fi
 
     info "Starting IDM..."
-    (cd "$IDM_EXTRACT_DIR" && nohup ./startup.sh > /tmp/platform8-idm-startup.log 2>&1 &)
+    (cd "$IDM_EXTRACT_DIR" && JAVA_HOME="$IDM_JAVA_HOME" PATH="$IDM_JAVA_HOME/bin:$PATH" nohup ./startup.sh > /tmp/platform8-idm-startup.log 2>&1 &)
     wait_for_http "IDM" "http://${IDM_HOSTNAME}:${BOOT_PORT_HTTP}/openidm/info/ping" '^200$' 120 || true
 }
 

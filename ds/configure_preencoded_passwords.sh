@@ -123,7 +123,7 @@ function configure_all_instances() {
         local result=$?
 
         if [[ ${result} -ne 0 ]]; then
-            ((failed++))
+            failed=$((failed + 1))
         fi
         echo
     done

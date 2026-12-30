@@ -665,7 +665,7 @@ for kind, ntype, nid, body in items:
 
         if ! am_put "$url" "$body" "resource=1.0, protocol=2.1"; then
             warning "Failed to import ${kind} ${node_type}/${node_id}"
-            ((fail_count++))
+            fail_count=$((fail_count + 1))
         fi
     done < <(python3 -c "$import_script" "$export_file")
 

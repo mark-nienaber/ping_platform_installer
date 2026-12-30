@@ -252,13 +252,13 @@ function validate_variable_replacement() {
             # Check for unreplaced variables
             if grep -q "PLACEHOLDER\|localhost:8080\|openam.example.com\|\${" "$file" 2>/dev/null; then
                 warning "Unreplaced variables found in: $file"
-                ((validation_errors++))
+                validation_errors=$((validation_errors + 1))
             fi
             
             # Check if our URLs are present
             if ! grep -q "$PLATFORM_HOSTNAME" "$file" 2>/dev/null; then
                 warning "Platform hostname not found in: $file"
-                ((validation_errors++))
+                validation_errors=$((validation_errors + 1))
             fi
         fi
     done

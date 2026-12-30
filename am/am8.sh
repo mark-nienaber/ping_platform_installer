@@ -230,7 +230,7 @@ function clear_am() {
         info "WAR file copy in progress... source: ${source_size} bytes, dest: ${dest_size} bytes (attempt $((retry_count + 1))/30)"
         sleep 2
         dest_size=$(stat -f%z "${TOMCAT_WEBAPPS_DIR}/${AM_CONTEXT}.war" 2>/dev/null || stat -c%s "${TOMCAT_WEBAPPS_DIR}/${AM_CONTEXT}.war" 2>/dev/null)
-        ((retry_count++))
+        retry_count=$((retry_count + 1))
     done
     
     if [[ "$source_size" == "$dest_size" ]]; then
@@ -274,7 +274,7 @@ function wait_for_am_ready() {
             info "AM not responding yet (HTTP $status)... waiting"
         fi
         
-        ((attempt++))
+        attempt=$((attempt + 1))
         sleep 5
         
         if [[ $((attempt % 12)) -eq 0 ]]; then

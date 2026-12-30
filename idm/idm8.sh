@@ -87,11 +87,13 @@ function validate_prerequisites() {
     fi
     
     # Check Java version
-    local java_version=$(java -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1)
-    if [[ "$java_version" -lt 11 ]]; then
-        error "Java 11 or higher required (found: $java_version)"
+    local java_version
+    java_version=$("${IDM_JAVA_HOME}/bin/java" -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1) || java_version=0
+    if [[ "${java_version:-0}" -ne 21 ]]; then
+        error "PingIDM 8.1 requires Java 21 at IDM_JAVA_HOME=${IDM_JAVA_HOME} (found: ${java_version:-none})"
         return 1
     fi
+    success "IDM will run on Java ${java_version} (${IDM_JAVA_HOME})"
     
     # Check for required commands
     local required_commands=("keytool" "curl" "netstat")
@@ -183,7 +185,7 @@ function stop_idm_if_running() {
                 local count=0
                 while [[ $count -lt 30 ]] && kill -0 "$pid" 2>/dev/null; do
                     sleep 1
-                    ((count++))
+                    count=$((count + 1))
                 done
                 
                 if kill -0 "$pid" 2>/dev/null; then
@@ -497,7 +499,7 @@ function start_idm() {
     
     # Start IDM in background
     info "Executing startup.sh..."
-    nohup ./startup.sh > /tmp/idm-startup.log 2>&1 &
+    JAVA_HOME="$IDM_JAVA_HOME" PATH="$IDM_JAVA_HOME/bin:$PATH" nohup ./startup.sh > /tmp/idm-startup.log 2>&1 &
     local idm_pid=$!
     
     info "IDM starting with PID: $idm_pid"

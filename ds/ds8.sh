@@ -199,7 +199,7 @@ function kill_ds_processes() {
             return 0
         fi
         sleep 1
-        ((count++))
+        count=$((count + 1))
     done
     
     # Force kill if still running
@@ -229,7 +229,7 @@ function prepare_am_truststore() {
     fi
     
     # Copy cacerts to create truststore
-    if sudo cp "${jvm_cacerts:-$(dirname $(dirname $(readlink $(readlink $(which javac)))))/lib/security/cacerts}" "${AM_TRUSTSTORE}"; then
+    if sudo cp "${jvm_cacerts:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")/lib/security/cacerts}" "${AM_TRUSTSTORE}"; then
         sudo chown "${INSTALL_USER}:${INSTALL_USER}" "${AM_TRUSTSTORE}"
         sudo chmod 644 "${AM_TRUSTSTORE}"
         success "AM truststore created at ${AM_TRUSTSTORE}"
@@ -285,7 +285,7 @@ function prepare_ds_certs() {
                    -alias "${cert}" \
                    -noprompt >/dev/null 2>&1; then
             success "Certificate imported: alias '${cert}' → truststore '${AM_TRUSTSTORE}'"
-            ((cert_count++))
+            cert_count=$((cert_count + 1))
         else
             error "Failed to import ${cert}"
         fi
@@ -494,7 +494,7 @@ function test_ldap_secure_bind() {
                 success "${label} Store is reachable on $host:$port"
                 break
             fi
-            ((conn_retries++))
+            conn_retries=$((conn_retries + 1))
             if [[ $conn_retries -lt 5 ]]; then
                 info "Connection to $host:$port failed, retrying ($conn_retries/5)..."
                 sleep 3
@@ -601,7 +601,7 @@ function pre_install_checks() {
             warning "Ports still in use: ${ports_in_use[*]} - waiting for cleanup..."
         fi
         
-        ((retry_count++))
+        retry_count=$((retry_count + 1))
         sleep 3
     done
     
@@ -638,8 +638,21 @@ pre_install_checks
 # Prepare AM truststore
 prepare_am_truststore
 
+# Wait for the background installs in _pids; stop the run if any failed.
+function wait_for_instances() {
+    local label=$1 pid failed=0
+    for pid in "${_pids[@]}"; do
+        wait "$pid" || failed=1
+    done
+    if [[ $failed -ne 0 ]]; then
+        error "$label store installation failed - see /tmp/ds-*-setup.log"
+        exit 1
+    fi
+}
+
 # Install DS instances — parallelise within each type, sequence between types
 info "Installing DS config store instance(s) (count: ${DS_CONFIG_COUNT:-1})..."
+_pids=()
 for _i in $(seq 1 "${DS_CONFIG_COUNT:-1}"); do
     (
         install_ds_instance "config" \
@@ -647,11 +660,13 @@ for _i in $(seq 1 "${DS_CONFIG_COUNT:-1}"); do
             --set "am-config/amConfigAdminPassword:${DEFAULT_PASSWORD}" \
             --quiet
     ) &
+    _pids+=($!)
 done
-wait
+wait_for_instances "Config"
 success "Config store(s) installed"
 
 info "Installing DS CTS instance(s) (count: ${DS_CTS_COUNT:-1})..."
+_pids=()
 for _i in $(seq 1 "${DS_CTS_COUNT:-1}"); do
     (
         install_ds_instance "cts" \
@@ -660,11 +675,13 @@ for _i in $(seq 1 "${DS_CTS_COUNT:-1}"); do
             --set "am-cts/tokenExpirationPolicy:am-sessions-only" \
             --quiet
     ) &
+    _pids+=($!)
 done
-wait
+wait_for_instances "CTS"
 success "CTS store(s) installed"
 
 info "Installing DS idrepo instance(s) (count: ${DS_IDREPO_COUNT:-1})..."
+_pids=()
 for _i in $(seq 1 "${DS_IDREPO_COUNT:-1}"); do
     (
         install_ds_instance "idrepo" \
@@ -675,8 +692,9 @@ for _i in $(seq 1 "${DS_IDREPO_COUNT:-1}"); do
             --enableStartTLS \
             --quiet
     ) &
+    _pids+=($!)
 done
-wait
+wait_for_instances "IDRepo"
 success "IDRepo store(s) installed"
 
 # Import certificates after all DS instances are installed

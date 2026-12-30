@@ -342,6 +342,25 @@ function preflight_checks() {
         return 1
     fi
     success "Java version check passed (version: $java_version)"
+
+    # PingDS 8.1 needs Java 25 or later; it uses its own JDK (DS_JAVA_HOME)
+    local ds_java_version
+    ds_java_version=$("${DS_JAVA_HOME}/bin/java" -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1) || ds_java_version=0
+    if [[ "${ds_java_version:-0}" -lt 25 ]]; then
+        error "PingDS requires Java 25 or higher at DS_JAVA_HOME=${DS_JAVA_HOME}"
+        error "Install it (for example: sudo dnf install java-25-openjdk-devel) or set DS_JAVA_HOME in platformconfig.env"
+        return 1
+    fi
+    success "DS Java version check passed (version: $ds_java_version)"
+
+    # PingIDM 8.1 supports Java 21 only
+    local idm_java_version
+    idm_java_version=$("${IDM_JAVA_HOME}/bin/java" -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1) || idm_java_version=0
+    if [[ "${idm_java_version:-0}" -ne 21 ]]; then
+        error "PingIDM requires Java 21 at IDM_JAVA_HOME=${IDM_JAVA_HOME}"
+        return 1
+    fi
+    success "IDM Java version check passed (version: $idm_java_version)"
     
     # Check disk space
     local required_space_gb=10
@@ -577,12 +596,12 @@ function validate_ds_readiness() {
             
             if echo "$status_output" | grep -q -E "(Server )?Run [Ss]tatus.*:.*Started"; then
                 success "DS $instance is running and responding"
-                ((ready_instances++))
+                ready_instances=$((ready_instances + 1))
             else
                 warning "DS $instance admin connection succeeded but status unclear"
                 info "Status output: $(echo "$status_output" | head -2)"
                 # Still count as running if we can connect
-                ((ready_instances++))
+                ready_instances=$((ready_instances + 1))
             fi
         else
             error "DS $instance is not responding to admin status check"
@@ -603,7 +622,7 @@ function validate_ds_readiness() {
                     --trustAll \
                     --no-prompt 2>&1); then
                     success "DS $instance restarted successfully"
-                    ((ready_instances++))
+                    ready_instances=$((ready_instances + 1))
                 else
                     error "DS $instance restart failed"
                 fi
@@ -672,7 +691,7 @@ function stop_process_gracefully() {
         local count=0
         while [[ $count -lt 10 ]] && pgrep -f "$process_pattern" >/dev/null 2>&1; do
             sleep 1
-            ((count++))
+            count=$((count + 1))
         done
         
         # Force kill if still running
@@ -759,7 +778,7 @@ function configure_ds() {
             success "DS configuration completed and validated"
             return 0
         else
-            ((validation_attempts++))
+            validation_attempts=$((validation_attempts + 1))
             if [[ $validation_attempts -lt 3 ]]; then
                 warning "DS validation failed (attempt $validation_attempts/3), retrying in 10 seconds..."
                 sleep 10

@@ -193,7 +193,7 @@ function troubleshoot_idm() {
         warning "IDM is not running. Attempting to start..."
         if [[ -x "$IDM_EXTRACT_DIR/startup.sh" ]]; then
             cd "$IDM_EXTRACT_DIR"
-            ./startup.sh &
+            JAVA_HOME="$IDM_JAVA_HOME" PATH="$IDM_JAVA_HOME/bin:$PATH" ./startup.sh &
             sleep 20
             
             if ! pgrep -f "openidm.*felix" >/dev/null 2>&1; then

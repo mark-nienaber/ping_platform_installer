@@ -24,9 +24,11 @@ fi
 # ==========================
 # Dynamic file detection
 # ==========================
-IG_ZIP=$(find "${IG_SOFTWARE_DIR}" -name "PingGateway*.zip" -type f | head -n 1)
+# Match only the product ZIP (PingGateway-<version>.zip), not the sample,
+# dashboard and MCP ZIPs that ship alongside it.
+IG_ZIP=$(find "${IG_SOFTWARE_DIR}" -name "PingGateway-[0-9]*.zip" -type f | sort -V | tail -n 1)
 if [[ -z "$IG_ZIP" || ! -f "$IG_ZIP" ]]; then
-    error "No PingGateway*.zip file found in ${IG_SOFTWARE_DIR}"
+    error "No PingGateway-<version>.zip file found in ${IG_SOFTWARE_DIR}"
     exit 1
 fi
 info "Using IG ZIP file: $IG_ZIP"
@@ -374,10 +376,11 @@ function install_ig() {
     # Dynamically detect the extracted directory name.
     # PingGateway 2025.x ZIPs unpacked to "identity-gateway-<version>".
     # PingGateway 2026.x ZIPs unpack to "ping-gateway-<version>" (lowercase, hyphenated).
-    # We match all known patterns so the script works across versions.
-    local EXTRACTED_IG_DIR=$(find "${BASE_INSTALL_DIR}" -maxdepth 1 -type d \
-        \( -iname "*identity-gateway*" -o -iname "*PingGateway*" -o -iname "*ping-gateway*" \) \
-        | head -n 1)
+    # Take the name from the ZIP itself, so a directory left over from an older
+    # version is never picked up by mistake.
+    local ig_top_dir
+    ig_top_dir=$(unzip -Z1 "$IG_ZIP" | awk -F/ '!seen {print $1; seen=1}')
+    local EXTRACTED_IG_DIR="${BASE_INSTALL_DIR}/${ig_top_dir}"
 
     if [[ -z "$EXTRACTED_IG_DIR" || ! -d "$EXTRACTED_IG_DIR" ]]; then
         error "Could not find extracted IG directory in ${BASE_INSTALL_DIR}"
