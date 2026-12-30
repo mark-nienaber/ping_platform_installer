@@ -1016,6 +1016,7 @@ function show_final_status() {
     fi
     summary_urls "${urls[@]}"
 
+    if [[ -s "$DS_DEPLOYMENT_ID_FILE" ]]; then info "DS deployment ID: saved in ${DS_DEPLOYMENT_ID_FILE}; keep a copy somewhere safe"; fi
     info "Installation log: $LOG_FILE"
 }
 

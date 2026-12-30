@@ -3,7 +3,7 @@ set -euo pipefail
 
 ################################################################################
 # Script Name: platformui-improved.sh
-# Description: Enhanced Platform UI installation with backup, validation,
+# Description: Enhanced Platform UI installation with validation,
 #              and proper URL replacement verification
 ################################################################################
 
@@ -32,7 +32,6 @@ fi
 info "Using UI ZIP file: $UI_ZIP"
 
 # Installation tracking
-BACKUP_DIR=""
 INSTALLATION_STATE=""
 
 # -----------------------------------------------------------------------------
@@ -42,9 +41,6 @@ function cleanup() {
     info "Cleaning up temp workspace..."
     rm -rf "${TMP_UI}"
     
-    if [[ -n "$BACKUP_DIR" ]] && [[ "$INSTALLATION_STATE" == "FAILED" ]]; then
-        warning "Installation failed - backup preserved at: $BACKUP_DIR"
-    fi
 }
 
 trap cleanup EXIT
@@ -101,42 +97,6 @@ function validate_prerequisites() {
     fi
     
     success "Prerequisites validated"
-}
-
-# -----------------------------------------------------------------------------
-# Backup existing UI files
-# -----------------------------------------------------------------------------
-function backup_existing_ui() {
-    info "Backing up existing UI files..."
-    
-    BACKUP_DIR="$TOMCAT_DIR/ui-backup-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$BACKUP_DIR"
-    
-    local backed_up=false
-    
-    # Backup existing UIs
-    [[ -d "$WEBAPPS_DIR/platform" ]] && cp -r "$WEBAPPS_DIR/platform" "$BACKUP_DIR/" 2>/dev/null && backed_up=true
-    [[ -d "$WEBAPPS_DIR/enduser" ]] && cp -r "$WEBAPPS_DIR/enduser" "$BACKUP_DIR/" 2>/dev/null && backed_up=true
-    
-    if [[ -d "$SECURE_XUI_DIR" ]]; then
-        mkdir -p "$BACKUP_DIR/XUI"
-        cp -r "$SECURE_XUI_DIR"/*.html "$SECURE_XUI_DIR"/*.json "$SECURE_XUI_DIR"/css "$SECURE_XUI_DIR"/js "$BACKUP_DIR/XUI/" 2>/dev/null && backed_up=true
-    fi
-    
-    if [[ "$backed_up" == "true" ]]; then
-        success "UI backup completed: $BACKUP_DIR"
-        
-        # Create restore script
-        cat > "$BACKUP_DIR/restore.sh" << 'EOF'
-#!/bin/bash
-echo "Restoring UI from backup..."
-cp -r platform/* "$WEBAPPS_DIR/" 2>/dev/null
-cp -r enduser/* "$WEBAPPS_DIR/" 2>/dev/null
-cp -r XUI/* "$SECURE_XUI_DIR/" 2>/dev/null
-echo "Restore completed"
-EOF
-        chmod +x "$BACKUP_DIR/restore.sh"
-    fi
 }
 
 # -----------------------------------------------------------------------------
@@ -391,37 +351,6 @@ function verify_ui_deployment() {
 }
 
 # -----------------------------------------------------------------------------
-# Generate checksums for integrity verification
-# -----------------------------------------------------------------------------
-function generate_checksums() {
-    info "Generating checksums for deployed files..."
-    
-    local checksum_file="$BASE_INSTALL_DIR/ui-checksums-$(date +%Y%m%d-%H%M%S).txt"
-    
-    {
-        echo "# Platform UI Checksums"
-        echo "# Generated: $(date)"
-        echo "# Installation: $(basename "$UI_ZIP")"
-        echo ""
-        
-        # Generate checksums for all UI files
-        find "$WEBAPPS_DIR/platform" "$WEBAPPS_DIR/enduser" "$SECURE_XUI_DIR" \
-             -type f \( -name "*.js" -o -name "*.html" -o -name "*.css" \) \
-             -exec md5sum {} \; 2>/dev/null || \
-        find "$WEBAPPS_DIR/platform" "$WEBAPPS_DIR/enduser" "$SECURE_XUI_DIR" \
-             -type f \( -name "*.js" -o -name "*.html" -o -name "*.css" \) \
-             -exec md5 {} \; 2>/dev/null
-    } > "$checksum_file"
-    
-    if [[ -s "$checksum_file" ]]; then
-        success "Checksums saved to: $checksum_file"
-        info "Use for verifying UI integrity: md5sum -c $checksum_file"
-    else
-        warning "Failed to generate checksums"
-    fi
-}
-
-# -----------------------------------------------------------------------------
 # Restart Tomcat for clean UI deployment
 # -----------------------------------------------------------------------------
 function restart_tomcat() {
@@ -469,9 +398,6 @@ function show_access_info() {
     echo "    URL: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/am/XUI/"
     echo "    Purpose: Authentication interface"
     echo
-    if [[ -n "$BACKUP_DIR" ]]; then
-        info "Backup location: $BACKUP_DIR"
-    fi
     echo
     info "Troubleshooting:"
     echo "  - Ensure IG is running with proper routes configured"
@@ -491,9 +417,6 @@ function main() {
     
     # Validate prerequisites
     validate_prerequisites
-    
-    # Backup existing UI
-    backup_existing_ui
     
     # Prepare workspace
     prepare_workspace
@@ -516,20 +439,14 @@ function main() {
     # Verify deployment
     verify_ui_deployment
     
-    # Generate checksums
-    generate_checksums
-    
     # Show access information
     show_access_info
     
     # Mark as successful
     INSTALLATION_STATE="SUCCESS"
 
-    # Keep only the latest backup; each one is up to 200 MB
-    local old
-    for old in "$TOMCAT_DIR"/ui-backup-[0-9]*; do
-        [[ -d "$old" && "$old" != "$BACKUP_DIR" ]] && rm -rf "$old"
-    done
+    # Earlier versions of this script left these behind on every run
+    rm -rf "${TOMCAT_DIR:?}"/ui-backup-[0-9]* "${BASE_INSTALL_DIR:?}"/ui-checksums-[0-9]*.txt
     return 0
 }
 

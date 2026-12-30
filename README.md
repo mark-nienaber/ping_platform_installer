@@ -157,7 +157,12 @@ Then open `https://platform.example.com:9443`. The browser warns about the certi
 
 ## Install options
 
-With no options, the installer sets up the whole platform with the load balancer and without PingAuthorize.
+With no options, the installer sets up the whole platform:
+
+| Component | Default | To change it |
+|-----------|---------|--------------|
+| Load balancer (nginx) | On | `--lb=no` |
+| PingAuthorize | Off | `--with-paz` |
 
 ```bash
 ./bin/install_platform8.sh              # install everything
@@ -276,9 +281,17 @@ IDM does not accept calls from browser pages on other websites. If your own app 
 
 ### Deployment ID
 
-Each install generates its own DS deployment ID and keeps it in `/ping/.deployment-id`, readable only by the install user. Together with the DS password it can recreate the platform's certificate authority, so do not share or commit it. `platform8-control.sh backup` includes it.
+Each install generates its own DS deployment ID and saves it on the server in `/ping/.deployment-id`. To see it, run this as the user who installed the platform:
 
-A platform installed before this change keeps its old ID until you reinstall it with `--force`.
+```bash
+cat /ping/.deployment-id
+```
+
+You need it, together with `DS_ADMIN_PASSWORD`, to add another DS server, renew certificates or restore DS on another machine. The two can also recreate the platform's certificate authority, so do not share or commit the ID.
+
+Keep a copy somewhere safe, because it cannot be recovered if you lose it. `platform8-control.sh backup` includes it. `--force` replaces it with a new one, so save the old ID first if you still need backups from before.
+
+A platform installed before this change keeps its old ID, and has no such file, until you reinstall it with `--force`.
 
 ## Load balancer
 
