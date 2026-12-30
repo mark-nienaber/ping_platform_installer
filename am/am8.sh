@@ -26,14 +26,14 @@ fi
 # ==========================
 # Dynamic file detection
 # ==========================
-AM_WAR=$(find "${AM_SOFTWARE_DIR}" -name "AM*.war" -type f | head -n 1)
+AM_WAR=$(find "${AM_SOFTWARE_DIR}" -name "AM*.war" -type f | sort -V | tail -n 1)
 if [[ -z "$AM_WAR" || ! -f "$AM_WAR" ]]; then
     error "No AM*.war file found in ${AM_SOFTWARE_DIR}"
     exit 1
 fi
 info "Using AM WAR file: $AM_WAR"
 
-AMSTER_ZIP=$(find "${AMSTER_SOFTWARE_DIR}" -name "Amster-*.zip" -type f | head -n 1)
+AMSTER_ZIP=$(find "${AMSTER_SOFTWARE_DIR}" -name "Amster-*.zip" -type f | sort -V | tail -n 1)
 if [[ -z "$AMSTER_ZIP" || ! -f "$AMSTER_ZIP" ]]; then
     error "No Amster-*.zip file found in ${AMSTER_SOFTWARE_DIR}"
     exit 1

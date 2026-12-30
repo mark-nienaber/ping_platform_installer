@@ -26,7 +26,7 @@ fi
 # ==========================
 # Dynamic file detection
 # ==========================
-DS_ZIP_FILE=$(find "${DS_SOFTWARE_DIR}" -name "DS*.zip" -type f | head -n 1)
+DS_ZIP_FILE=$(find "${DS_SOFTWARE_DIR}" -name "DS*.zip" -type f | sort -V | tail -n 1)
 if [[ -z "$DS_ZIP_FILE" || ! -f "$DS_ZIP_FILE" ]]; then
     error "No DS*.zip file found in ${DS_SOFTWARE_DIR}"
     exit 1

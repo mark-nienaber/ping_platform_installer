@@ -327,10 +327,10 @@ function preflight_checks() {
     info "Running pre-flight checks..."
     
     # Check required tools
-    local required_tools=("java" "keytool" "unzip" "curl" "netstat" "systemctl" "python")
+    local required_tools=("java" "keytool" "unzip" "curl" "netstat" "systemctl" "python3")
     for tool in "${required_tools[@]}"; do
         if ! command -v "$tool" &> /dev/null; then
-            error "Required tool '$tool' not found"
+            error "Required tool '$tool' not found. Run: bin/platform8-setup.sh packages"
             return 1
         fi
     done
@@ -349,7 +349,7 @@ function preflight_checks() {
     ds_java_version=$("${DS_JAVA_HOME}/bin/java" -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1) || ds_java_version=0
     if [[ "${ds_java_version:-0}" -lt 25 ]]; then
         error "PingDS requires Java 25 or higher at DS_JAVA_HOME=${DS_JAVA_HOME}"
-        error "Install it (for example: sudo dnf install java-25-openjdk-devel) or set DS_JAVA_HOME in platformconfig.env"
+        error "Run: bin/platform8-setup.sh java, or set PLATFORM_JAVA_HOME in platformconfig.env"
         return 1
     fi
     success "DS Java version check passed (version: $ds_java_version)"
@@ -1023,7 +1023,7 @@ function show_final_status() {
     fi
 
     # IDM Status
-    if curl -s -o /dev/null --insecure "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/admin" 2>/dev/null; then
+    if curl -sf -o /dev/null --insecure "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/openidm/info/ping" 2>/dev/null; then
         summary_add "PingIDM" "Running" "ok"
     else
         summary_add "PingIDM" "Not accessible" "fail"
@@ -1055,7 +1055,6 @@ function show_final_status() {
     # Access URLs
     local urls=(
         "AM Console" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/am/console"
-        "IDM Admin" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/admin"
         "End User UI" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/enduser/"
         "Platform Admin" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/platform/"
         "PingGateway" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT"
@@ -1261,6 +1260,16 @@ info "PingAuthorize: ${_INSTALL_PAZ}"
 info "Load balancer: ${INSTALL_LB}"
 info "Realm:    ${REALM_NAME:-alpha}"
 info "DS instances: config=${DS_CONFIG_COUNT:-1} cts=${DS_CTS_COUNT:-1} idrepo=${DS_IDREPO_COUNT:-1}"
+
+# Check everything we can before touching what is running now
+if ! phase_is_done "PHASE1"; then
+    validate_args=()
+    if [[ "$_INSTALL_PAZ" == "true" ]]; then validate_args=(--with-paz); fi
+    if ! bash bin/validate-platform8.sh ${validate_args[@]+"${validate_args[@]}"}; then
+        error "Nothing was changed. Fix the points above and run this again."
+        exit 1
+    fi
+fi
 
 # Stop ALL existing services before port availability checks (Phase 1 only)
 # Phase 2/3 require services to be running for REST API calls

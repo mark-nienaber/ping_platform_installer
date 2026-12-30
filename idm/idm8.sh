@@ -24,7 +24,7 @@ fi
 # ==========================
 # Dynamic file detection
 # ==========================
-IDM_ZIP=$(find "${IDM_SOFTWARE_DIR}" -name "IDM*.zip" -type f | head -n 1)
+IDM_ZIP=$(find "${IDM_SOFTWARE_DIR}" -name "IDM*.zip" -type f | sort -V | tail -n 1)
 if [[ -z "$IDM_ZIP" || ! -f "$IDM_ZIP" ]]; then
     error "No IDM*.zip file found in ${IDM_SOFTWARE_DIR}"
     exit 1
@@ -423,7 +423,7 @@ function copy_idm_config_files() {
                 success "Processed and copied: $filename"
                 
                 # Validate JSON syntax
-                if python -m json.tool "$dest_file" >/dev/null 2>&1; then
+                if python3 -m json.tool "$dest_file" >/dev/null 2>&1; then
                     info "  ✓ Valid JSON after substitution"
                 else
                     warning "  ⚠ Invalid JSON syntax in $filename after substitution"

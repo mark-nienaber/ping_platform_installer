@@ -1,22 +1,21 @@
 # Ping Platform 8 installer
 
-Bash scripts that install the self-managed Ping Identity Platform on a single Linux VM and wire the products together, with one command.
+Scripts that install the self-managed Ping Identity Platform on one Linux machine and connect the products to each other. You supply the product zips; two commands prepare the machine and install everything.
 
 ![Platform](https://img.shields.io/badge/Ping%20Platform-8-blue)
-![PingDS](https://img.shields.io/badge/PingDS-8.1.3-green)
-![PingAM](https://img.shields.io/badge/PingAM-8.1.2-green)
-![PingIDM](https://img.shields.io/badge/PingIDM-8.1.3-green)
-![PingGateway](https://img.shields.io/badge/PingGateway-2026.11.0-green)
-![PingAuthorize](https://img.shields.io/badge/PingAuthorize-11.x%20(optional)-lightgrey)
+![PingAuthorize](https://img.shields.io/badge/PingAuthorize-optional-lightgrey)
 ![Shell](https://img.shields.io/badge/built%20with-bash-lightgrey)
-![OS](https://img.shields.io/badge/target-RHEL%2FCentOS%209-red)
+![OS](https://img.shields.io/badge/runs%20on-Linux-red)
 
 > This is for labs, demos and development. The credentials in `platformconfig.env` are well-known defaults, TLS uses self-signed certificates, and services run as a local user. Do not use it in production.
+
+![The front page, with End user access and Admin access](images/landing.png)
 
 ## Contents
 
 - [What gets installed](#what-gets-installed)
 - [Architecture](#architecture)
+- [Prerequisites](#prerequisites)
 - [Quick start](#quick-start)
 - [Install options](#install-options)
 - [Operations scripts](#operations-scripts)
@@ -28,14 +27,17 @@ Bash scripts that install the self-managed Ping Identity Platform on a single Li
 
 ## What gets installed
 
-| Component | Version | Role | Location |
-|-----------|---------|------|----------|
-| PingDS (three instances) | 8.1.3 | `config` (AM config store), `cts` (session tokens), `idrepo` (identities) | `/ping/ds/{config,cts,idrepo}/opendj` |
-| PingAM | 8.1.2 | Access management, file-based config, bootstrapped with Amster | Tomcat 10.1 (`/opt/tomcat`) and `/ping/am` |
-| PingIDM | 8.1.3 | Identity management, with DS as its repository | `/ping/openidm` |
-| PingGateway | 2026.11.0 | Entry point: TLS termination, routing, platform UI hosting | `/ping/identity-gateway` |
-| Platform UI | 8.1.2 | Login, admin and end-user single-page apps | Tomcat webapps |
-| PingAuthorize and Policy Editor (optional) | 11.x | Fine-grained authorization (PDP) and a GUI for writing policies | `/ping/pingauthorize`, `/ping/pingauthorize-pap` |
+| Component | Role | Location |
+|-----------|------|----------|
+| PingDS (three instances) | `config` (AM config store), `cts` (session tokens), `idrepo` (identities) | `/ping/ds/{config,cts,idrepo}/opendj` |
+| PingAM | Access management, with its configuration in DS, bootstrapped with Amster | Tomcat 10.1 (`/opt/tomcat`) and `/ping/openam` |
+| PingIDM | Identity management, with DS as its repository | `/ping/openidm` |
+| PingGateway | Entry point: TLS termination, routing, platform UI hosting | `/ping/identity-gateway` |
+| Platform UI | Login, admin and end-user single-page apps | Tomcat webapps |
+| nginx (optional) | Load balancer in front of PingGateway | `/etc/nginx` |
+| PingAuthorize and Policy Editor (optional) | Fine-grained authorization (PDP) and a GUI for writing policies | `/ping/pingauthorize`, `/ping/pingauthorize-pap` |
+
+Use the latest release of each Ping product. The scripts install whichever version is in `software/`, and the newest one if there are several.
 
 All settings live in `platformconfig.env`: hostnames, ports, paths, versions and credentials. The base install directory is `/ping` unless you change `BASE_INSTALL_DIR`.
 
@@ -43,15 +45,17 @@ All settings live in `platformconfig.env`: hostnames, ports, paths, versions and
 
 ```mermaid
 graph TB
-    B["🌐 Browser"] -->|"HTTPS :9443"| IG["PingGateway<br/>platform.example.com"]
+    B["Browser"] -->|"HTTPS :9443"| LB["Load balancer (optional)<br/>nginx, platform.example.com:9443"]
+    LB -->|"HTTPS :9446"| IG["PingGateway"]
+    B -.->|"HTTPS :9443, without the load balancer"| IG
 
     subgraph "Routed by PingGateway"
-        IG -->|"/am"| AM["PingAM 8.1.2<br/>Tomcat :8081"]
-        IG -->|"/openidm"| IDM["PingIDM 8.1.3<br/>:8080"]
+        IG -->|"/am"| AM["PingAM<br/>Tomcat :8081"]
+        IG -->|"/openidm"| IDM["PingIDM<br/>:8080"]
         IG -->|"/platform /enduser /login"| UI["Platform UI"]
     end
 
-    subgraph "PingDS 8.1.3"
+    subgraph "PingDS"
         CFG[("config<br/>LDAPS :3636")]
         CTS[("cts<br/>LDAPS :1636")]
         REPO[("idrepo<br/>LDAPS :2636")]
@@ -62,7 +66,7 @@ graph TB
     AM --> REPO
     IDM --> REPO
 
-    subgraph "Optional — Authorization"
+    subgraph "Authorization (optional)"
         PAZ["PingAuthorize PDP<br/>HTTPS :7443"]
         PAP["Policy Editor<br/>HTTPS :8445"]
         PAP -.->|"policies"| PAZ
@@ -71,43 +75,77 @@ graph TB
     IG -.->|"Sideband API"| PAZ
 ```
 
-`platform8-control.sh` starts and stops services in the right order:
-`DS → Tomcat/AM → IDM → PAZ/PAP (optional) → PingGateway`
+Every request enters on port 9443. With the load balancer, nginx takes that port and passes traffic to PingGateway on 9446. Without it, PingGateway listens on 9443 itself. The public address is the same in both cases.
 
-## Quick start
+`platform8-control.sh` starts the services in this order, and stops them in reverse:
+`DS → Tomcat/AM → IDM → PAZ/PAP (optional) → PingGateway → load balancer (optional)`
 
-### 1. Prerequisites
+## Prerequisites
 
-You need a RHEL/CentOS 9 (or compatible) host with `sudo`. Download the product zips from [Ping Identity downloads](https://backstage.forgerock.com/downloads) and put them under `software/`, which git ignores:
+### The machine
+
+| You need | Details |
+|----------|---------|
+| Linux with systemd | Installed and used on CentOS Stream 9. `platform8-setup.sh` has also been run on Ubuntu, Debian, Rocky, Fedora, Amazon Linux and openSUSE |
+| Memory | 8 GB |
+| Free disk | 10 GB |
+| A normal user with `sudo` | The platform runs as this user. Do not use root |
+| Internet access | To download packages and Tomcat |
+| Ports | 9443 open to your browser, plus 7443 and 8445 for PingAuthorize |
+
+`platform8-setup.sh` installs the rest: Java 21 for IDM, Java 25 for the other products, Tomcat 10.1 and the command line tools. It also adds the hostnames to `/etc/hosts`. If a firewall is running, it opens ports 9443, 7443 and 8445 and leaves the rest closed. You can run it again at any time; it only changes what is missing.
+
+The platform runs as whoever runs the scripts. To use another user, set `INSTALL_USER` in `platformconfig.env`. Setup creates that user if needed, and it must be able to read the project directory.
+
+### The software
+
+Download these from [Ping Identity downloads](https://backstage.forgerock.com/downloads), which needs an account, and put them under `software/`. Git ignores that directory.
 
 ```
 software/
-├── ds/DS-8.1.3.zip
-├── am/AM-8.1.2.war
-├── am/Amster-8.1.2.zip
-├── idm/IDM-8.1.3.zip
-├── ig/PingGateway-2026.11.0.zip
-├── ui/PlatformUI-*.zip
-└── paz/                              # optional
-    ├── PingAuthorize-11.*.zip
-    ├── PingAuthorize-PAP-11.*.zip
+├── ds/DS-<version>.zip
+├── am/AM-<version>.war
+├── am/Amster-<version>.zip
+├── idm/IDM-<version>.zip
+├── ig/PingGateway-<version>.zip
+├── ui/PlatformUI-<version>.zip
+└── paz/                              # only for PingAuthorize
+    ├── PingAuthorize-<version>.zip
+    ├── PingAuthorize-PAP-<version>.zip
     └── PingAuthorize.lic
 ```
 
-### 2. Prepare the host
+## Quick start
+
+Run these from the project directory, as the user who will own the platform:
 
 ```bash
-./bin/platform8-setup.sh        # JDK 21, Tomcat 10, /etc/hosts entries
-sudo dnf install java-25-openjdk-devel   # DS 8.1 needs Java 25 (IDM stays on 21)
+git clone https://github.com/mark-nienaber/ping_platform_installer.git
+cd ping_platform_installer
+# copy the product zips into software/ first
+
+./bin/platform8-setup.sh        # prepare the machine
+./bin/validate-platform8.sh     # check that nothing is missing
+./bin/install_platform8.sh      # install; asks whether to include PingAuthorize
 ```
 
-### 3. Install
+![Output of validate-platform8.sh](images/validate.png)
 
-```bash
-./bin/install_platform8.sh      # asks whether to include PingAuthorize
+The installer runs the same checks first and stops before changing anything if one fails.
+
+### Open it in your browser
+
+The hostnames only exist in `/etc/hosts` on the server. If your browser is on another computer, add the server's address to the hosts file there:
+
+```
+192.0.2.10  platform.example.com
 ```
 
-When it finishes, the installer prints a status summary with every URL.
+Then open `https://platform.example.com:9443`. The browser warns about the certificate because it is self-signed. To avoid the warning, import `/ping/ig_security/ca-cert.pem` as a trusted authority.
+
+![The admin console](images/admin.png)
+
+![The end-user dashboard](images/enduser.png)
 
 ## Install options
 
@@ -140,26 +178,66 @@ If stage 2 or 3 fails, run the same command again without `--force` and it carri
 
 ## Operations scripts
 
-These are all in `bin/`:
+These are all in `bin/`, and each one has `--help`:
 
-| Script | Purpose | Usage |
-|--------|---------|-------|
-| `platform8-control.sh` | Starts and stops services in dependency order | `{start\|stop\|restart\|restart-ig\|status\|health\|backup\|install-tomcat}` |
-| `platform8-monitor.sh` | Live dashboard: component health, host metrics, recent errors | `[seconds]` `--once` `--interval N` `--no-logs` `--no-metrics` |
-| `validate-platform8.sh` | Checks before and after install: env vars, software zips, JSON syntax, hostname resolution, Java version, connectivity | `[--verbose]` |
-| `platform8-troubleshoot.sh` | Diagnoses common faults and performance problems, and suggests fixes | (no args) |
-| `platform8-logs.sh` | Tails logs with color coding and highlighted errors | `[ds\|am\|idm\|ig\|ui\|tomcat]` |
-| `platform8-quickstart.sh` | Menu with 22 shortcuts for install, services, backups, diagnostics, users and debugging | (interactive) |
+| Script | Purpose |
+|--------|---------|
+| `platform8-setup.sh` | Prepares the host before the install |
+| `validate-platform8.sh` | Checks that the host is ready for the install |
+| `platform8-control.sh` | Starts, stops, restarts and backs up the platform, or one part of it |
+| `platform8-monitor.sh` | Live dashboard |
+| `platform8-logs.sh` | Every product's log as one timeline |
+| `platform8-troubleshoot.sh` | Finds what is wrong, why, and how to fix it |
 
-### Common commands
+### Starting and stopping
 
 ```bash
-./bin/platform8-control.sh status       # component status table + endpoint checks
-./bin/platform8-control.sh restart      # full ordered restart
-./bin/platform8-monitor.sh --once       # one-shot health snapshot (great for cron/CI)
-./bin/platform8-logs.sh am              # tail AM logs with errors highlighted
-./bin/platform8-control.sh backup       # config/data backup → /opt/platform8/backups/
+./bin/platform8-control.sh start             # everything, in the right order
+./bin/platform8-control.sh restart idm       # one component
+./bin/platform8-control.sh status
+./bin/platform8-control.sh backup            # to /opt/platform8/backups
 ```
+
+Run `start` after a reboot, because only Tomcat (AM) starts by itself. A backup is made while the platform runs. It holds the DS data and the configuration of every product, including passwords and keys, so keep it somewhere safe. There is no restore command.
+
+### Monitoring
+
+![The live dashboard](images/monitor.png)
+
+```bash
+./bin/platform8-monitor.sh                   # live dashboard
+./bin/platform8-monitor.sh --once            # one snapshot; exit code 1 if something is down
+./bin/platform8-monitor.sh --json            # the same, for scripts
+```
+
+The dashboard shows health, response time, CPU and memory for each component, along with requests, sign-ins and problems. Choose a component with the arrow keys, then press `l` for its logs or `r` to restart it. Press `t` to troubleshoot.
+
+### Reading the logs
+
+![Recent sign-ins, and requests to AM and IDM with status and time](images/logs.png)
+
+```bash
+./bin/platform8-logs.sh                      # follow everything
+./bin/platform8-logs.sh am idm --since 10m
+./bin/platform8-logs.sh --errors             # errors, grouped and explained
+./bin/platform8-logs.sh --logins             # who signed in, and where refused sign-ins stopped
+./bin/platform8-logs.sh --requests           # requests to AM and IDM, with status and time
+./bin/platform8-logs.sh --trace ID           # one request through AM, IDM and DS
+```
+
+`--errors` prints the trace ID to use with `--trace`. Errors that are known to be harmless are hidden unless you add `--all`.
+
+### Troubleshooting
+
+![Troubleshoot finds a stopped DS store and names the fix](images/troubleshoot.png)
+
+```bash
+./bin/platform8-troubleshoot.sh              # changes nothing
+./bin/platform8-troubleshoot.sh --fix        # offers to apply the safe fixes
+./bin/platform8-troubleshoot.sh --report platform.txt
+```
+
+It checks the host and every product, then signs in to the admin console the way a user would. If one product is down because of another, it points to the one to fix first.
 
 ## URLs and credentials
 
@@ -209,11 +287,11 @@ You choose PingAuthorize when the install starts, with `--with-paz`, `--no-paz`,
 ### Renewing the license
 
 ```bash
-# PDP server — offline (server stopped):
+# PDP server, while it is stopped:
 /ping/pingauthorize/bin/dsconfig --offline --no-prompt set-license-prop \
-    --set "governance-license-key</path/to/PingAuthorize-11.x-Development.lic"
+    --set "governance-license-key</path/to/PingAuthorize.lic"
 
-# Policy Editor — replace the file, then restart:
+# Policy Editor: replace the file, then restart
 cp /path/to/new.lic /ping/pingauthorize-pap/PingAuthorize.lic
 ```
 
@@ -259,9 +337,9 @@ A running server keeps going after its license expires, but it will not start ag
 
 ```
 ping_platform_installer/
-├── platformconfig.env                 # ⭐ central config: hosts, ports, paths, credentials
+├── platformconfig.env                 # central config: hosts, ports, paths, credentials
 ├── noninteractive-install.properties  # AM non-interactive configurator properties
-├── bin/                               # orchestrator + operator scripts (see toolkit above)
+├── bin/                               # installer and operations scripts
 ├── ds/                                # DS install (ds8.sh) + hardening helpers
 ├── am/                                # AM install, FBC setup, REST config, journeys
 ├── idm/                               # IDM install (idm8.sh) + JSON config payloads
@@ -269,7 +347,8 @@ ping_platform_installer/
 ├── paz/                               # PingAuthorize + Policy Editor installer (paz.sh)
 ├── lb/                                # optional nginx load balancer (lb8.sh)
 ├── ui/                                # Platform UI deployment (platformui.sh)
-├── lib/                               # shared logging.sh + rest_helpers.sh
+├── images/                            # screenshots for this README
+├── lib/                               # shared by the scripts; lib/ops has the monitor, logs and troubleshoot tools
 ├── misc/                              # one-off helpers: DS mgmt, Java/Tomcat updates, test LDIFs
 └── software/                          # (git-ignored) product zips go here
 ```

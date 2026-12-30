@@ -118,7 +118,6 @@ warning() {
 }
 
 error() {
-    printf '%s  %s%s%s  %s\n' "$(_timestamp)" "$_C_RED" "$_SYM_CROSS" "$_C_RESET" "$*"
     printf '%s  %s%s%s  %s\n' "$(_timestamp)" "$_C_RED" "$_SYM_CROSS" "$_C_RESET" "$*" >&2
 }
 

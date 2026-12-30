@@ -13,9 +13,7 @@
 ################################################################################
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-source ./platformconfig.env
-source ./lib/logging.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/platform.sh"
 
 VHOST=/etc/nginx/conf.d/ping-platform-lb.conf
 CERT_DIR=/etc/nginx/ssl/ping-platform
@@ -24,8 +22,6 @@ NFT_UNIT=ping-lb-ports.service
 ADMIN_JSON="${IG_CONFIG}/admin.json"
 LB_PORTS=("$IG_LB_PORT" "$IG_HTTP_PORT" "$TOMCAT_HTTP_PORT" "$TOMCAT_HTTPS_PORT"
           "$BOOT_PORT_HTTP" "$BOOT_PORT_HTTPS" "$BOOT_PORT_MUTUALAUTH")
-
-function port_open() { ss -ltnH "sport = :$1" | grep -q .; }
 
 function nginx_on_public_port() {
     sudo ss -ltnpH "sport = :${IG_HTTPS_PORT}" | grep -q '"nginx"'
@@ -59,7 +55,7 @@ conf = json.load(open(path))
 next(c for c in conf["connectors"] if "tls" in c)["port"] = port
 json.dump(conf, open(path, "w"), indent=4)
 PY
-    IG_LISTEN_PORT="$port" bash bin/platform8-control.sh restart-ig
+    bash bin/platform8-control.sh restart gateway
     local i
     for i in $(seq 1 30); do
         port_open "$port" && return 0
@@ -70,11 +66,17 @@ PY
 }
 
 function install_nginx() {
-    if ! rpm -q nginx >/dev/null 2>&1; then
-        info "Installing nginx"
-        sudo dnf install -y -q nginx
+    # On Debian these live in /usr/sbin, which may not be on the user's PATH
+    export PATH="${PATH}:/usr/sbin:/sbin"
+    has nginx || { info "Installing nginx"; pkg_install nginx; }
+    has nft || { info "Installing nftables"; pkg_install nftables; }
+    # Most distributions do this already; Arch does not
+    if ! sudo grep -qE 'include +(/etc/nginx/)?conf\.d/' /etc/nginx/nginx.conf; then
+        sudo sed -i '0,/http *{/s|http *{|&\n    include /etc/nginx/conf.d/*.conf;|' /etc/nginx/nginx.conf
     fi
+    sudo install -d -m 0755 /etc/nginx/conf.d
     if [[ "$(getenforce 2>/dev/null || true)" == "Enforcing" ]]; then
+        has semanage || pkg_install policycoreutils-python-utils
         sudo setsebool -P httpd_can_network_connect 1
         if ! sudo semanage port -l | awk '$1=="http_port_t"' | grep -qw "$IG_HTTPS_PORT"; then
             sudo semanage port -a -t http_port_t -p tcp "$IG_HTTPS_PORT" 2>/dev/null ||
@@ -90,7 +92,7 @@ function write_certs() {
     chmod 700 "$tmp"
     openssl pkcs12 -in "$IG_KEYSTORE_FILE" -passin "$pin" -nokeys -clcerts 2>/dev/null | openssl x509 -out "$tmp/server.crt"
     openssl pkcs12 -in "$IG_KEYSTORE_FILE" -passin "$pin" -nocerts -nodes 2>/dev/null | openssl pkey -out "$tmp/server.key"
-    sudo install -d -m 0750 -g nginx "$CERT_DIR"
+    sudo install -d -m 0700 "$CERT_DIR"
     sudo install -m 0644 "$tmp/server.crt" "$CERT_DIR/server.crt"
     sudo install -m 0600 "$tmp/server.key" "$CERT_DIR/server.key"
     sudo install -m 0644 "$IG_CA_CERT_FILE" "$CERT_DIR/ca.crt"
@@ -138,8 +140,8 @@ After=network-pre.target nftables.service firewalld.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/sbin/nft -f ${NFT_FILE}
-ExecStop=/usr/sbin/nft delete table inet ping_lb
+ExecStart=$(command -v nft) -f ${NFT_FILE}
+ExecStop=$(command -v nft) delete table inet ping_lb
 
 [Install]
 WantedBy=multi-user.target

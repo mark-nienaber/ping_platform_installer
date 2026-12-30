@@ -41,7 +41,7 @@ function detect_software_files() {
     info "Detecting software files in ${SOFTWARE_DIR}..."
 
     # Detect PingAuthorize Server ZIP
-    PAZ_ZIP=$(find "${SOFTWARE_DIR}" -name "PingAuthorize-*.zip" -type f ! -name "*PAP*" | head -n 1)
+    PAZ_ZIP=$(find "${SOFTWARE_DIR}" -name "PingAuthorize-*.zip" -type f ! -name "*PAP*" | sort -V | tail -n 1)
     if [[ -z "$PAZ_ZIP" || ! -f "$PAZ_ZIP" ]]; then
         error "No PingAuthorize Server ZIP found in ${SOFTWARE_DIR}"
         error "Expected: PingAuthorize-<version>.zip"
@@ -50,7 +50,7 @@ function detect_software_files() {
     info "Found PingAuthorize Server: $(basename "$PAZ_ZIP")"
 
     # Detect PingAuthorize Policy Editor ZIP
-    PAP_ZIP=$(find "${SOFTWARE_DIR}" -name "PingAuthorize-PAP*.zip" -type f | head -n 1)
+    PAP_ZIP=$(find "${SOFTWARE_DIR}" -name "PingAuthorize-PAP*.zip" -type f | sort -V | tail -n 1)
     if [[ -z "$PAP_ZIP" || ! -f "$PAP_ZIP" ]]; then
         error "No PingAuthorize Policy Editor ZIP found in ${SOFTWARE_DIR}"
         error "Expected: PingAuthorize-PAP-<version>.zip"
