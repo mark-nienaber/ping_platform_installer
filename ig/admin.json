@@ -44,7 +44,7 @@
             "port": "{{IG_HTTP_PORT}}"
         },
         {
-            "port": "{{IG_HTTPS_PORT}}",
+            "port": "{{IG_LISTEN_PORT}}",
             "tls": "TlsConf"
         }
     ],

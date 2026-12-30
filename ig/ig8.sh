@@ -109,7 +109,7 @@ function validate_prerequisites() {
     fi
     
     # Check ports availability after stopping existing processes
-    local ports=("$IG_HTTP_PORT" "$IG_HTTPS_PORT")
+    local ports=("$IG_HTTP_PORT" "$IG_LISTEN_PORT")
     local ports_in_use=()
     
     for port in "${ports[@]}"; do
@@ -446,6 +446,7 @@ function replace_placeholders() {
     sed -i "s|{{IG_KEY_DIR}}|${IG_KEY_DIR:-}|g" "$file" || { error "Failed to replace IG_KEY_DIR in $file"; return 1; }
     sed -i "s|{{IG_KEYSTORE_FILE}}|${IG_KEYSTORE_FILE:-}|g" "$file" || { error "Failed to replace IG_KEYSTORE_FILE in $file"; return 1; }
     sed -i "s|\"{{IG_HTTP_PORT}}\"|${IG_HTTP_PORT:-7080}|g" "$file" || { error "Failed to replace quoted IG_HTTP_PORT in $file"; return 1; }
+    sed -i "s|\"{{IG_LISTEN_PORT}}\"|${IG_LISTEN_PORT}|g" "$file" || { error "Failed to replace IG_LISTEN_PORT in $file"; return 1; }
     sed -i "s|\"{{IG_HTTPS_PORT}}\"|${IG_HTTPS_PORT:-9443}|g" "$file" || { error "Failed to replace quoted IG_HTTPS_PORT in $file"; return 1; }
     sed -i "s|{{IG_HTTP_PORT}}|${IG_HTTP_PORT:-7080}|g" "$file" || { error "Failed to replace IG_HTTP_PORT in $file"; return 1; }
     sed -i "s|{{IG_HTTPS_PORT}}|${IG_HTTPS_PORT:-9443}|g" "$file" || { error "Failed to replace IG_HTTPS_PORT in $file"; return 1; }
@@ -499,7 +500,8 @@ function copy_ig_files() {
     
     # Copy main config
     if [[ -f "$src_dir/config.json" ]]; then
-        if cp "$src_dir/config.json" "$IG_CONFIG/config.json"; then
+        if sed "s|{{IG_CONFIG}}|${IG_CONFIG}|g" "$src_dir/config.json" > "$IG_CONFIG/config.json" &&
+           cp "$src_dir/landing.html" "$IG_CONFIG/landing.html"; then
             success "Main config deployed"
             files_copied=$((files_copied + 1))
         else
@@ -688,7 +690,7 @@ function start_ig() {
         fi
         
         # Check both HTTP and HTTPS ports (IG might bind HTTP first)
-        if netstat -tuln 2>/dev/null | grep -q ":${IG_HTTP_PORT} " || netstat -tuln 2>/dev/null | grep -q ":${IG_HTTPS_PORT} "; then
+        if netstat -tuln 2>/dev/null | grep -q ":${IG_HTTP_PORT} " || netstat -tuln 2>/dev/null | grep -q ":${IG_LISTEN_PORT} "; then
             started=true
             break
         fi
@@ -732,7 +734,7 @@ function verify_ig_health() {
     info "Checking IG endpoints..."
     local endpoints=(
         "http://$IG_HOSTNAME:$IG_HTTP_PORT/openig/ping|IG HTTP Ping"
-        "https://$IG_HOSTNAME:$IG_HTTPS_PORT/openig/ping|IG HTTPS Ping"
+        "https://$IG_HOSTNAME:$IG_LISTEN_PORT/openig/ping|IG HTTPS Ping"
         "http://$IG_HOSTNAME:$IG_HTTP_PORT/openig/api/info|IG API Info"
     )
     
@@ -772,7 +774,7 @@ function verify_ig_health() {
         # Platform UI route
         if [[ -f "$IG_ROUTES/20-platform.json" ]]; then
             local platform_status=$(curl -s -o /dev/null -w "%{http_code}" \
-                                   "https://$IG_HOSTNAME:$IG_HTTPS_PORT/platform/" 2>/dev/null || echo "000")
+                                   "https://$IG_HOSTNAME:$IG_LISTEN_PORT/platform/" 2>/dev/null || echo "000")
             if [[ "$platform_status" =~ ^(200|302)$ ]]; then
                 success "Platform UI route: Active"
             else
@@ -824,7 +826,7 @@ function show_ready() {
     banner "PingGateway Installation Complete"
     info "IG is ready and listening on:"
     echo "  • HTTP:  http://$IG_HOSTNAME:$IG_HTTP_PORT"
-    echo "  • HTTPS: https://$IG_HOSTNAME:$IG_HTTPS_PORT"
+    echo "  • HTTPS: https://$IG_HOSTNAME:$IG_LISTEN_PORT"
     echo
     info "Configuration:"
     echo "  • Config directory: $IG_CONFIG"

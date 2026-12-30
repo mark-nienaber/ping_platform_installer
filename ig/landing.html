@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ping Platform</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f5f8; --panel: #fff; --text: #17202e; --muted: #56627a;
+    --line: #d8dee8; --accent: #b3282d; --side: #17202e; --side-muted: #aab4c6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #10151e; --panel: #19212e; --text: #edf1f7; --muted: #a3aec1;
+      --line: #2c3749; --accent: #ff8a85; --side: #0a0e15;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; grid-template-columns: minmax(300px, 2fr) 3fr;
+    background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    background: var(--side); color: #fff; padding: clamp(2rem, 5vw, 4rem);
+    display: flex; flex-direction: column; justify-content: space-between; gap: 2rem;
+    border-right: 6px solid #b3282d;
+  }
+  h1 { margin: 0; font-size: clamp(2rem, 4vw, 3.25rem); line-height: 1.1; letter-spacing: -.02em; }
+  header p { margin: .75rem 0 0; color: var(--side-muted); max-width: 30ch; }
+  #host { margin: 0; font: .875rem/1.4 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  main { padding: clamp(1.5rem, 5vw, 4rem); display: flex; flex-direction: column; justify-content: center; gap: 1rem; }
+  .entry {
+    display: flex; align-items: center; justify-content: space-between; gap: 1.5rem;
+    max-width: 40rem; padding: 1.5rem 1.75rem; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--panel); color: inherit; text-decoration: none; transition: border-color .15s;
+  }
+  .entry strong { display: block; font-size: 1.25rem; }
+  .entry span { color: var(--muted); }
+  .entry svg { flex: none; width: 24px; height: 24px; color: var(--accent); transition: transform .15s; }
+  .entry:hover { border-color: var(--accent); }
+  .entry:hover svg { transform: translateX(4px); }
+  a:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  @media (max-width: 760px) {
+    body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    header { border-right: 0; border-bottom: 6px solid #b3282d; }
+    main { justify-content: flex-start; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Ping Platform</h1>
+    <p>Sign in to manage your account or run the platform.</p>
+  </div>
+  <p id="host"><span id="hostname"></span><br><span id="route"></span></p>
+</header>
+<main>
+  <a class="entry" href="/enduser-ui/?realm=/alpha">
+    <div><strong>End user access</strong><span>Your profile, password and sign-in options</span></div>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+  </a>
+  <a class="entry" href="/platform-ui/?realm=/">
+    <div><strong>Admin access</strong><span>Identities, applications, journeys and realms</span></div>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+  </a>
+</main>
+<script>
+  document.getElementById('hostname').textContent = location.host;
+  // nginx adds this header; PingGateway on its own does not
+  fetch('/', { method: 'HEAD', cache: 'no-store' }).then(function (r) {
+    document.getElementById('route').textContent = r.headers.has('X-Load-Balancer')
+      ? 'Connected through the load balancer' : 'Connected directly to PingGateway';
+  }).catch(function () {});
+</script>
+</body>
+</html>

@@ -24,10 +24,10 @@
                 "status": 200,
                 "headers": {
                     "Content-Type": [
-                        "text/html"
+                        "text/html; charset=utf-8"
                     ]
                 },
-                "entity": "<html><p><a href='/enduser-ui/?realm=/alpha'>End user access</a></p><p><a href='/platform-ui/?realm=/'>Admin access</a></p></html>"
+                "entity": "${read('{{IG_CONFIG}}/landing.html')}"
             }
         },
         {

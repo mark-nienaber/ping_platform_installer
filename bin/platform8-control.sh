@@ -188,7 +188,7 @@ function start_idm() {
     fi
 
     info "Starting IDM..."
-    (cd "$IDM_EXTRACT_DIR" && JAVA_HOME="$IDM_JAVA_HOME" PATH="$IDM_JAVA_HOME/bin:$PATH" nohup ./startup.sh > /tmp/platform8-idm-startup.log 2>&1 &)
+    (cd "$IDM_EXTRACT_DIR" && JAVA_HOME="$IDM_JAVA_HOME" PATH="$IDM_JAVA_HOME/bin:$PATH" exec nohup ./startup.sh) > /tmp/platform8-idm-startup.log 2>&1 < /dev/null &
     wait_for_http "IDM" "http://${IDM_HOSTNAME}:${BOOT_PORT_HTTP}/openidm/info/ping" '^200$' 120 || true
 }
 
@@ -225,9 +225,10 @@ function start_ig() {
 
     mkdir -p "$IG_TMP_DIR"
     rm -f "$IG_TMP_DIR/ig.pid"
-    (cd "$IG_DIR" && nohup ./bin/start.sh "$IG_CFG_DIR" > /tmp/platform8-ig-startup.log 2>&1 &)
+    # Redirect the whole subshell, or it holds the caller's output pipe open
+    (cd "$IG_DIR" && exec nohup ./bin/start.sh "$IG_CFG_DIR") > /tmp/platform8-ig-startup.log 2>&1 < /dev/null &
     wait_for_http "PingGateway" "http://${IG_HOSTNAME}:${IG_HTTP_PORT}/openig/ping" '^200$' 60 || \
-        wait_for_port "PingGateway HTTPS" "$IG_HTTPS_PORT" 30 || true
+        wait_for_port "PingGateway HTTPS" "$IG_LISTEN_PORT" 30 || true
 }
 
 function stop_ig() {
@@ -237,6 +238,25 @@ function stop_ig() {
     fi
     pkill -f "org.forgerock.openig.standalone.Start.*${IG_CFG_DIR}|openig|identity-gateway" 2>/dev/null || true
     rm -f "${IG_TMP_DIR:-$IG_CFG_DIR/tmp}/ig.pid"
+}
+
+function restart_ig() {
+    stop_ig
+    local i
+    for i in $(seq 1 15); do
+        process_running "org.forgerock.openig.standalone.Start.*${IG_CFG_DIR}" || break
+        sleep 1
+    done
+    start_ig
+}
+
+# nginx may serve other sites too, so it is started here but never stopped
+function start_lb_optional() {
+    if [[ "$INSTALL_LB" == "true" ]]; then
+        info "Starting load balancer (nginx)..."
+        sudo systemctl start nginx || warning "Failed to start nginx"
+        wait_for_port "Load balancer" "$IG_HTTPS_PORT" 15 || true
+    fi
 }
 
 function start_paz_optional() {
@@ -281,6 +301,7 @@ function start_all_services() {
     start_idm
     start_paz_optional
     start_ig
+    start_lb_optional
 
     success "Service startup sequence completed"
     show_service_status
@@ -357,11 +378,21 @@ function show_service_status() {
     code=$(http_code "http://${IG_HOSTNAME}:${IG_HTTP_PORT}/openig/ping")
     if [[ "$code" == "200" ]]; then
         status_line "PingGateway" "RUNNING" "HTTP :$IG_HTTP_PORT ping OK"
-    elif port_listening "$IG_HTTPS_PORT"; then
-        status_line "PingGateway" "RUNNING" "HTTPS :$IG_HTTPS_PORT listening; ping HTTP $code"
+    elif port_listening "$IG_LISTEN_PORT"; then
+        status_line "PingGateway" "RUNNING" "HTTPS :$IG_LISTEN_PORT listening; ping HTTP $code"
     else
-        status_line "PingGateway" "STOPPED" "HTTP ping $code, HTTPS :$IG_HTTPS_PORT not listening"
+        status_line "PingGateway" "STOPPED" "HTTP ping $code, HTTPS :$IG_LISTEN_PORT not listening"
         failures=$((failures + 1))
+    fi
+
+    if [[ "$INSTALL_LB" == "true" ]]; then
+        code=$(http_code "https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/lb-health")
+        if [[ "$code" == "200" ]]; then
+            status_line "Load balancer" "RUNNING" "nginx :$IG_HTTPS_PORT -> PingGateway :$IG_LISTEN_PORT"
+        else
+            status_line "Load balancer" "STOPPED" "nginx :$IG_HTTPS_PORT (HTTP $code)"
+            failures=$((failures + 1))
+        fi
     fi
 
     code=$(http_code "https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/platform/")
@@ -478,12 +509,13 @@ function install_tomcat() {
 function show_usage() {
     cat <<EOF
 Platform 8 Service Control Script
-Usage: $0 {start|stop|restart|status|health|backup|install-tomcat|help}
+Usage: $0 {start|stop|restart|restart-ig|status|health|backup|install-tomcat|help}
 
 Commands:
   start           Start required Platform 8 services and optional PAZ/PAP
   stop            Stop services in reverse dependency order
   restart         Restart the platform
+  restart-ig      Restart PingGateway only
   status          Show component status and key endpoints
   health          Alias for status, intended for quick checks
   backup          Create a local configuration/data backup
@@ -513,6 +545,9 @@ case "${1:-help}" in
         ;;
     restart)
         restart_all_services
+        ;;
+    restart-ig)
+        restart_ig
         ;;
     status)
         show_service_status

@@ -5,25 +5,22 @@ set -euo pipefail
 # Script Name: install_platform8.sh
 # Description: Orchestration script for Platform 8 installation.
 #
-#   Three-phase architecture:
-#     Phase 1 — Infrastructure:  DS + AM bootstrap (Amster) + IDM/IG extract
-#     Phase 2 — Configuration:   AM realm/idstore/OAuth2 via REST + IDM + IG
-#     Phase 3 — Sample Content:  Journeys (REST), sample routes, test users
-#
 #   Usage:
 #     ./bin/install_platform8.sh [OPTIONS]
 #
-#   Options:
-#     --all       Run all phases (default)
-#     --phase1    Run Phase 1 only
-#     --phase2    Run Phase 2 only
-#     --phase3    Run Phase 3 only
-#     --force     Ignore .install-state and re-run completed phases
-#     --help      Show this help
+#   With no options it installs everything, or carries on from the last finished
+#   stage if an earlier run failed. On an installed platform it changes nothing.
 #
-#   Phase state is tracked in .install-state so re-runs skip completed phases
-#   unless --force is specified. This design also supports external orchestration
-#   (e.g., a UI or remote runner) polling the state file between phases.
+#   Options:
+#     --force       Wipe the current platform and reinstall it
+#     --lb=yes|no   With or without the nginx load balancer
+#     --with-paz    Include PingAuthorize (--no-paz skips the question)
+#     --help        Show this help
+#
+#   Stages, recorded in .install-state as they finish:
+#     1 Infrastructure (DS, AM bootstrap, IDM, IG, load balancer)
+#     2 Configuration  (AM over REST, PingAuthorize, UIs)
+#     3 Sample content (journeys, test users)
 ################################################################################
 
 # Load central configuration
@@ -48,10 +45,6 @@ SCRIPT_STATE_FILE="/tmp/.platform8_install_state"
 # Phase state file — tracks which phases have completed (persists across runs)
 INSTALL_STATE_FILE="${SCRIPT_DIR}/.install-state"
 
-# Phase control flags (set by argument parsing below)
-_RUN_PHASE1=false
-_RUN_PHASE2=false
-_RUN_PHASE3=false
 _FORCE=false
 
 # PingAuthorize is an optional component. Decision is made at the start of
@@ -59,6 +52,9 @@ _FORCE=false
 # false) win; otherwise the user is prompted when running interactively;
 # otherwise it defaults to NOT installed. "" = undecided until decide_paz().
 _INSTALL_PAZ="${INSTALL_PAZ:-}"
+# Load balancer: "" = keep whatever this host has now
+_LB_CHOICE=""
+_LB_APPLIED=false
 
 function setup_logging() {
     sudo mkdir -p "$LOG_DIR"
@@ -89,42 +85,37 @@ function phase_is_done() {
     [[ -f "$INSTALL_STATE_FILE" ]] && grep -q "^${phase}:" "$INSTALL_STATE_FILE"
 }
 
+function platform_installed() {
+    phase_is_done "PHASE1" && phase_is_done "PHASE2" && phase_is_done "PHASE3"
+}
+
 function _usage() {
     echo ""
-    echo "Usage: $0 <--all|--phase1|--phase2|--phase3> [--force]"
+    echo "Usage: $0 [--force] [--lb=yes|no] [--with-paz|--no-paz]"
     echo ""
-    echo "  --all     Run all three phases (full install)"
-    echo "  --phase1  Infrastructure: DS + AM bootstrap + IDM/IG extract"
-    echo "  --phase2  Configuration:  AM realm + IDM + IG routes"
-    echo "  --phase3  Sample content: journeys + test users"
-    echo "  --force   Re-run even if phase already marked complete"
+    echo "  With no options, installs the whole platform. If an earlier run failed,"
+    echo "  it carries on from the last finished stage."
     echo ""
-    echo "  --with-paz  Install the optional PingAuthorize component"
-    echo "  --no-paz    Skip PingAuthorize"
-    echo "              (if neither is given, you are prompted when running"
-    echo "               interactively; non-interactive default is --no-paz."
-    echo "               Env var INSTALL_PAZ=true|false also works.)"
+    echo "  --force       Wipe the current platform and reinstall it"
+    echo "  --lb=yes      Put an nginx load balancer in front of PingGateway"
+    echo "  --lb=no       Clients reach PingGateway directly (new-install default)"
+    echo "  --with-paz    Include PingAuthorize"
+    echo "  --no-paz      Leave PingAuthorize out without asking"
+    echo "  --help        Show this help"
+    echo ""
+    echo "  On an installed platform, --lb and --with-paz change only that part."
     echo ""
 }
 
 function parse_args() {
-    if [[ $# -eq 0 ]]; then
-        echo ""
-        echo "Error: no argument provided."
-        _usage
-        exit 1
-    fi
-
-    local has_phase=false
     for arg in "$@"; do
         case "$arg" in
-            --all)    _RUN_PHASE1=true; _RUN_PHASE2=true; _RUN_PHASE3=true; has_phase=true ;;
-            --phase1) _RUN_PHASE1=true; has_phase=true ;;
-            --phase2) _RUN_PHASE2=true; has_phase=true ;;
-            --phase3) _RUN_PHASE3=true; has_phase=true ;;
-            --force)  _FORCE=true ;;
+            --all)      ;;  # the default; still accepted for existing scripts
+            --force)    _FORCE=true ;;
             --with-paz) _INSTALL_PAZ=true ;;
             --no-paz)   _INSTALL_PAZ=false ;;
+            --lb=yes)   _LB_CHOICE=true ;;
+            --lb=no)    _LB_CHOICE=false ;;
             --help|-h)
                 _usage
                 exit 0
@@ -137,12 +128,22 @@ function parse_args() {
                 ;;
         esac
     done
+}
 
-    if [[ "$has_phase" == "false" ]]; then
-        echo ""
-        echo "Error: --force requires a phase argument."
-        _usage
-        exit 1
+function decide_lb() {
+    if [[ -n "$_LB_CHOICE" ]]; then
+        # Exported so the component scripts resolve the same PingGateway port
+        export INSTALL_LB="$_LB_CHOICE"
+        source ./platformconfig.env
+    fi
+}
+
+function configure_lb() {
+    _LB_APPLIED=true
+    if [[ "$INSTALL_LB" == "true" ]]; then
+        bash "$LB_SCRIPT" up
+    else
+        bash "$LB_SCRIPT" down
     fi
 }
 
@@ -379,7 +380,7 @@ function preflight_checks() {
     
     # Port check and software verification only needed for Phase 1
     # (Phase 2/3 configure already-running services via REST)
-    if [[ "${_RUN_PHASE1:-false}" == "true" ]]; then
+    if ! phase_is_done "PHASE1"; then
         check_ports_availability
         verify_software_files
     fi
@@ -407,6 +408,7 @@ function check_ports_availability() {
         "$BOOT_PORT_HTTPS"
         "$IG_HTTP_PORT"
         "$IG_HTTPS_PORT"
+        "$IG_LISTEN_PORT"
     )
     
     local ports_in_use=()
@@ -1077,12 +1079,12 @@ function show_final_status() {
 # -----------------------------------------------------------------------------
 function run_phase1() {
     if phase_is_done "PHASE1"; then
-        info "Phase 1 already complete — skipping (use --force to re-run)"
+        info "Phase 1 already complete — skipping"
         return 0
     fi
 
     banner "Phase 1 — Core Infrastructure"
-    step_init 5
+    step_init 6
 
     step_begin "Stop existing services"
     stop_idm_if_running
@@ -1109,6 +1111,14 @@ function run_phase1() {
     configure_ig
     step_end
 
+    step_begin "Load balancer (optional)"
+    if [[ "$INSTALL_LB" == "true" || -f "$LB_STATE_FILE" ]]; then
+        LB_SKIP_APPS=true configure_lb
+    else
+        info "Load balancer not selected - skipping (add it any time with --lb=yes)"
+    fi
+    step_end
+
     phase_mark_done "PHASE1"
     success "Phase 1 complete"
 }
@@ -1119,7 +1129,7 @@ function run_phase1() {
 # -----------------------------------------------------------------------------
 function run_phase2() {
     if phase_is_done "PHASE2"; then
-        info "Phase 2 already complete — skipping (use --force to re-run)"
+        info "Phase 2 already complete — skipping"
         return 0
     fi
 
@@ -1163,7 +1173,7 @@ function run_phase2() {
 # -----------------------------------------------------------------------------
 function run_phase3() {
     if phase_is_done "PHASE3"; then
-        info "Phase 3 already complete — skipping (use --force to re-run)"
+        info "Phase 3 already complete — skipping"
         return 0
     fi
 
@@ -1206,7 +1216,38 @@ trap 'warning "Script interrupted"; exit 130' INT TERM
 # Parse command-line arguments
 parse_args "$@"
 
+decide_lb
+
+# Already installed: change only what was asked for, never reinstall
+if platform_installed; then
+    setup_logging
+    if [[ -n "$_LB_CHOICE" ]]; then
+        configure_lb
+    fi
+    if [[ "$_INSTALL_PAZ" == "true" && ! -d "$PAZ_DIR" ]]; then
+        configure_paz
+    fi
+    if [[ -z "$_LB_CHOICE" ]]; then
+        info "The platform is already installed. Use --force to wipe and reinstall it."
+        show_final_status
+    fi
+    rm -f "$SCRIPT_STATE_FILE"
+    exit 0
+fi
+
+# Data that no finished install accounts for is only replaced with --force
+if [[ "$_FORCE" != "true" ]] && ! phase_is_done "PHASE1"; then
+    if [[ -d "$IDM_EXTRACT_DIR" ]] || compgen -G "${DS_DIR}/*/opendj" >/dev/null; then
+        error "Found existing platform data in ${BASE_INSTALL_DIR}, but no record of a finished install."
+        error "Re-run with --force to wipe it and install again."
+        exit 1
+    fi
+fi
+
 # Decision point: PingAuthorize (optional) — resolved before any phase runs
+if phase_is_done "PHASE2"; then
+    _INSTALL_PAZ="${_INSTALL_PAZ:-false}"
+fi
 decide_paz
 
 # Initialize logging
@@ -1215,21 +1256,22 @@ setup_logging
 banner "Platform 8 Installation"
 info "Started at $(date)"
 info "Log file: $LOG_FILE"
-info "Phases:   Phase1=${_RUN_PHASE1} Phase2=${_RUN_PHASE2} Phase3=${_RUN_PHASE3}"
 info "Force:    ${_FORCE}"
 info "PingAuthorize: ${_INSTALL_PAZ}"
+info "Load balancer: ${INSTALL_LB}"
 info "Realm:    ${REALM_NAME:-alpha}"
 info "DS instances: config=${DS_CONFIG_COUNT:-1} cts=${DS_CTS_COUNT:-1} idrepo=${DS_IDREPO_COUNT:-1}"
 
 # Stop ALL existing services before port availability checks (Phase 1 only)
 # Phase 2/3 require services to be running for REST API calls
-# Only stop services if Phase 1 will actually execute (force or not yet done)
-if [[ "${_RUN_PHASE1:-false}" == "true" ]] && ! phase_is_done "PHASE1"; then
+if ! phase_is_done "PHASE1"; then
     info "Stopping any existing services before pre-flight checks..."
     stop_tomcat || true
     stop_idm_if_running || true
     stop_all_ds_instances || true
     shutdown_ig || true
+    # Free the public port; configure_lb puts the load balancer back
+    bash "$LB_SCRIPT" pause || true
     # Stop PAZ and PAP if installed
     [[ -x "${PAZ_DIR:-}/bin/stop-server" ]] && "${PAZ_DIR}/bin/stop-server" --quiet 2>/dev/null || true
     [[ -x "${PAP_DIR:-}/bin/stop-server" ]] && "${PAP_DIR}/bin/stop-server" --quiet 2>/dev/null || true
@@ -1239,10 +1281,20 @@ fi
 # Pre-flight checks (always run)
 preflight_checks
 
-# Execute requested phases
-[[ "$_RUN_PHASE1" == "true" ]] && run_phase1
-[[ "$_RUN_PHASE2" == "true" ]] && run_phase2
-[[ "$_RUN_PHASE3" == "true" ]] && run_phase3
+# A wipe makes the old stage records wrong; drop them so a failed run resumes properly
+if [[ "$_FORCE" == "true" ]]; then
+    rm -f "$INSTALL_STATE_FILE"
+fi
+
+# Each phase skips itself if it has already finished
+run_phase1
+run_phase2
+run_phase3
+
+# Resumed after Phase 1, so the load balancer step did not run
+if [[ -n "$_LB_CHOICE" && "$_LB_APPLIED" == "false" ]]; then
+    configure_lb
+fi
 
 # Clean up temp state file
 rm -f "$SCRIPT_STATE_FILE"
