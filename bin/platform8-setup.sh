@@ -21,18 +21,26 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/platform.sh"
 
+# sudo and Java look up the machine's own name; if that fails, every sudo and DS command waits for DNS
+function setup_own_name() {
+    if ! timeout 3 getent ahosts "$(uname -n)" >/dev/null; then
+        printf '127.0.0.1  %s\n' "$(uname -n)" | sudo tee -a /etc/hosts >/dev/null
+        row ok "Machine name" "$(uname -n) added to /etc/hosts"
+    fi
+}
+
 function setup_packages() {
     local tool missing=() manager
     manager=$(pkg_manager) || die "No supported package manager found (apt, dnf, yum, zypper or pacman)"
     # tool:package, where the package name differs by distribution
-    local ip=iproute ps=procps-ng net=net-tools
+    local ip=iproute ps=procps-ng net=net-tools env=/usr/bin/envsubst
     case "$manager" in
-        apt-get) ip=iproute2 ps=procps ;;
-        zypper)  ip=iproute2 ps=procps net=net-tools-deprecated ;;
-        pacman)  ip=iproute2 ;;
+        apt-get) ip=iproute2 ps=procps env=gettext-base ;;
+        zypper)  ip=iproute2 ps=procps net=net-tools-deprecated env=envsubst ;;
+        pacman)  ip=iproute2 env=gettext ;;
     esac
     for tool in curl:curl unzip:unzip tar:tar gzip:gzip openssl:openssl python3:python3 jq:jq rsync:rsync \
-                netstat:$net lsof:lsof ss:$ip ps:$ps awk:gawk find:findutils; do
+                netstat:$net lsof:lsof ss:$ip ps:$ps awk:gawk find:findutils envsubst:$env; do
         # Arch calls it python
         if [[ "$manager" == pacman && "$tool" == python3:* ]]; then tool=python3:python; fi
         if ! has "${tool%%:*}"; then missing+=("${tool#*:}"); fi
@@ -41,7 +49,7 @@ function setup_packages() {
         info "Installing: ${missing[*]}"
         pkg_install "${missing[@]}"
         hash -r
-        for tool in netstat python3 curl unzip; do has "$tool" || die "${tool} is still missing after installing the packages"; done
+        for tool in netstat python3 curl unzip envsubst; do has "$tool" || die "${tool} is still missing after installing the packages"; done
     fi
     row ok "Tools" "all present"
 }
@@ -99,16 +107,10 @@ function setup_hosts() {
                 "$ADMIN_HOSTNAME" "$ENDUSER_HOSTNAME" "$APP_HOSTNAME" "$CTS_HOSTNAME" "$AMCONFIG_HOSTNAME" \
                 "$AMIDMREPO_HOSTNAME" "$PAZ_HOSTNAME" "$PAP_HOSTNAME"; do
         if ! awk -v n="$name" '!/^[ \t]*#/ {for (i=2; i<=NF; i++) if ($i == n) f=1} END {exit !f}' /etc/hosts; then
-            echo "127.0.0.1  ${name}" | sudo tee -a /etc/hosts >/dev/null
             added+=("$name")
         fi
     done
-    # Java looks up the machine's own name; if that fails, every DS command waits for DNS
-    name=$(uname -n)
-    if ! timeout 3 getent ahosts "$name" >/dev/null; then
-        echo "127.0.0.1  ${name}" | sudo tee -a /etc/hosts >/dev/null
-        added+=("$name")
-    fi
+    if [[ ${#added[@]} -gt 0 ]]; then printf '127.0.0.1  %s\n' "${added[@]}" | sudo tee -a /etc/hosts >/dev/null; fi
     row ok "Hostnames" "${#added[@]} added to /etc/hosts"
 }
 
@@ -207,5 +209,6 @@ if [[ "$yes" != true ]]; then
     read -r -p "Continue? [y/N] " reply || reply=n
     [[ "$reply" =~ ^[Yy] ]] || { echo "Nothing changed."; exit 0; }
 fi
+setup_own_name
 for step in "${steps[@]}"; do "setup_${step}"; done
 success "Ready. Next: bin/validate-platform8.sh, then bin/install_platform8.sh"

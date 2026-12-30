@@ -730,9 +730,19 @@ EOF
 
 # -----------------------------------------------------------------------------
 # Create essential OAuth2 clients for platform operation.
-# Uses a single PUT with flat attributes — AM accepts this for both create and
-# update (idempotent).
+# AM fills in its defaults (response types, signing and so on) only when it
+# creates a client. A PUT to an existing client clears every setting left out of
+# the payload, so an existing client is deleted and created again.
 # -----------------------------------------------------------------------------
+
+# Args: client_url payload
+function _replace_client() {
+    if rest_check_exists "$1"; then
+        curl -sf -o /dev/null -X DELETE -H "iPlanetDirectoryPro: ${_AM_SSO_TOKEN}" \
+            -H "Accept-API-Version: resource=1.0" "$1" || { error "Could not replace $1"; return 1; }
+    fi
+    am_put "$1" "$2" "resource=2.0"
+}
 
 # Helper: create a confidential OAuth2 client
 # Args: realm_url client_id client_secret grant_types_json scopes_json
@@ -754,7 +764,7 @@ print(json.dumps({
 }))
 " "$client_secret" "$grant_types" "$scopes")
 
-    if am_put "$client_url" "$payload" "resource=2.0"; then
+    if _replace_client "$client_url" "$payload"; then
         success "OAuth2 client '${client_id}' configured"
     else
         warning "Could not configure OAuth2 client '${client_id}'"
@@ -781,7 +791,7 @@ print(json.dumps({
 }))
 " "$scopes" "$redirect_uris")
 
-    if am_put "$client_url" "$payload" "resource=2.0"; then
+    if _replace_client "$client_url" "$payload"; then
         success "OAuth2 client '${client_id}' configured"
     else
         warning "Could not configure OAuth2 client '${client_id}'"

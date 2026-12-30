@@ -86,7 +86,7 @@ Every request enters on port 9443. With the load balancer, nginx takes that port
 
 | You need | Details |
 |----------|---------|
-| Linux with systemd | Installed and used on CentOS Stream 9. `platform8-setup.sh` has also been run on Ubuntu, Debian, Rocky, Fedora, Amazon Linux and openSUSE |
+| Linux with systemd | Installed from empty on CentOS Stream 9 and Ubuntu 24.04. An earlier `platform8-setup.sh` also ran on Debian, Rocky, Fedora, Amazon Linux and openSUSE, without the full install |
 | Memory | 8 GB |
 | Free disk | 10 GB |
 | A normal user with `sudo` | The platform runs as this user. Do not use root |

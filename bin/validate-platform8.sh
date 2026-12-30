@@ -27,7 +27,7 @@ function fail() { row fail "$@"; fails=$((fails + 1)); }
 
 function check_tools() {
     local tool missing=()
-    for tool in curl unzip tar openssl python3 netstat ps awk systemctl; do has "$tool" || missing+=("$tool"); done
+    for tool in curl unzip tar openssl python3 netstat ps awk envsubst systemctl; do has "$tool" || missing+=("$tool"); done
     if [[ ${#missing[@]} -eq 0 ]]; then pass "Tools" "all present"
     else fail "Tools" "missing: ${missing[*]}. Run: bin/platform8-setup.sh packages"; fi
     if sudo -n true 2>/dev/null; then pass "sudo" "works without a password"

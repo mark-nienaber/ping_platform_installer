@@ -524,6 +524,13 @@ function main() {
     
     # Mark as successful
     INSTALLATION_STATE="SUCCESS"
+
+    # Keep only the latest backup; each one is up to 200 MB
+    local old
+    for old in "$TOMCAT_DIR"/ui-backup-[0-9]*; do
+        [[ -d "$old" && "$old" != "$BACKUP_DIR" ]] && rm -rf "$old"
+    done
+    return 0
 }
 
 # Execute main function

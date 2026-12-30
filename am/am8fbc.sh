@@ -123,12 +123,6 @@ function validate_prerequisites() {
     fi
     
     
-    # Check Amster keys directory
-    if [[ ! -d "${SCRIPT_DIR}/misc/keys" ]]; then
-        error "Amster keys directory not found: ${SCRIPT_DIR}/misc/keys"
-        return 1
-    fi
-    
     # Check Tomcat installation
     if [[ ! -d "$TOMCAT_DIR" ]]; then
         error "Tomcat directory not found: $TOMCAT_DIR"
@@ -361,34 +355,15 @@ function deploy_amfbc() {
 function deploy_amster_keys() {
     info "Deploying Amster keys for FBC..."
     
-    local keys_source="${SCRIPT_DIR}/misc/keys"
     local keys_dest="$AM_FBC/security"
-    
-    # Validate source keys exist
-    if [[ ! -d "$keys_source" ]]; then
-        error "Keys source directory not found: $keys_source"
-        return 1
+
+    # A new key pair for this install; AM accepts the ones in authorized_keys
+    mkdir -p "$keys_dest/keys/amster"
+    if [[ ! -f "$keys_dest/keys/amster/amster_rsa" ]]; then
+        ssh-keygen -q -t rsa -b 3072 -m PEM -N "" -C "Local Amster Key" -f "$keys_dest/keys/amster/amster_rsa" || return 1
     fi
-    
-    # Check for required key files
-    local required_keys=(
-        "amster/amster_rsa"
-        "amster/amster_rsa.pub"
-    )
-    
-    for key in "${required_keys[@]}"; do
-        if [[ ! -f "$keys_source/$key" ]]; then
-            error "Required key not found: $keys_source/$key"
-            return 1
-        fi
-    done
-    
-    # Copy keys directory
-    if ! cp -r "$keys_source" "$keys_dest/"; then
-        error "Failed to copy keys directory"
-        return 1
-    fi
-    
+    cp "$keys_dest/keys/amster/amster_rsa.pub" "$keys_dest/keys/amster/authorized_keys"
+
     # Set proper permissions
     chmod -R 600 "$keys_dest/keys/amster/"*
     chmod 700 "$keys_dest/keys/amster"

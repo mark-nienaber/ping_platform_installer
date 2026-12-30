@@ -128,12 +128,6 @@ function validate_prerequisites() {
         return 1
     fi
     
-    # Check Amster keys directory
-    if [[ ! -d "${SCRIPT_DIR}/misc/keys" ]]; then
-        error "Amster keys directory not found: ${SCRIPT_DIR}/misc/keys"
-        return 1
-    fi
-    
     # Check Tomcat installation
     if [[ ! -d "$TOMCAT_DIR" ]]; then
         error "Tomcat directory not found: $TOMCAT_DIR"
