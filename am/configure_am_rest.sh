@@ -818,10 +818,10 @@ function create_oauth2_clients() {
     #   Introspects tokens on behalf of IDM.
     #   Must be in root realm because tokens are issued by the root OAuth2
     #   provider. Uses am-introspect-all-tokens-any-realm to cover all realms.
-    #   Secret must match rs.client.secret in IDM's authentication.json
+    #   Secret must match rs.client.secret, set by idm/configure.py
     # -------------------------------------------------------------------------
     _create_confidential_client "$root_url" \
-        "idm-resource-server" "password" \
+        "idm-resource-server" "${DEFAULT_PASSWORD}" \
         '["client_credentials"]' '["am-introspect-all-tokens","am-introspect-all-tokens-any-realm"]'
 
     # -------------------------------------------------------------------------

@@ -149,7 +149,7 @@ def check_admin_console(b, session):
         code, r, _ = b.call("GET", path, None, token)
         if code == 200 and path.endswith("login") and "internal/role/openidm-admin" not in json.dumps(r):
             bad("Admin console sign-in", "IDM accepts amadmin but does not see an administrator, so the console says Forbidden", "Compare idm/ in this repo with %s/conf" % E["IDM_EXTRACT_DIR"]); return
-        if code != 200: bad("Admin console sign-in", "IDM refuses the token (HTTP %s) when the console asks for %s" % (code, what), "Compare idm/access.json with %s/conf/access.json" % E["IDM_EXTRACT_DIR"]); return
+        if code != 200: bad("Admin console sign-in", "IDM refuses the token (HTTP %s) when the console asks for %s" % (code, what), "Compare idm/configure.py with %s/conf/access.json" % E["IDM_EXTRACT_DIR"]); return
     good("Admin console sign-in", "AM gives a token and IDM accepts it as administrator")
 
 def check_public():

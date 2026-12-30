@@ -831,33 +831,6 @@ function configure_am() {
     fi
 }
 
-function configure_am_fbc() {
-    info "Configuring Access Management (AM) - FBC mode"
-    local am_result=0
-    bash "$AM_FBC_SCRIPT" || am_result=$?
-    
-    if [[ $am_result -eq 0 ]]; then
-        save_state "AM_INSTALLED"
-        success "AM FBC configuration completed"
-        
-        # Wait for AM to be ready
-        info "AM Variables: AM_HOSTNAME=${AM_HOSTNAME}, TOMCAT_HTTP_PORT=${TOMCAT_HTTP_PORT}, AM_CONTEXT=${AM_CONTEXT}"
-        wait_for_service "AM" "$AM_URL/json/serverinfo/*" 60 5
-        
-        return 0
-    else
-        # Check if AM is actually working despite script issues
-        if curl -s -o /dev/null -w "%{http_code}" "$AM_URL/json/serverinfo/*" 2>/dev/null | grep -q "200"; then
-            warning "AM FBC script had issues but AM is responding - proceeding"
-            save_state "AM_INSTALLED"
-            return 0
-        else
-            error "AM FBC configuration failed and AM is not responding"
-            return 1
-        fi
-    fi
-}
-
 function configure_idm() {
     info "Configuring Identity Management (IDM)"
     if bash "$IDM_SCRIPT"; then

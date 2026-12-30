@@ -255,27 +255,17 @@ function extract_idm() {
 }
 
 # -----------------------------------------------------------------------------
-# Configure repository
+# Apply our settings to the product's own configuration files
 # -----------------------------------------------------------------------------
-function configure_repository() {
-    info "Configuring IDM repository..."
-    
-    # Remove default embedded repo config
-    if [[ -f "$IDM_CONFIG_DIR/repo.ds.json" ]]; then
-        rm -f "$IDM_CONFIG_DIR/repo.ds.json"
-        success "Removed default embedded repo.ds.json"
+function configure_idm() {
+    info "Configuring IDM for AM and the DS idrepo..."
+    export BOOT_PORT_HTTP BOOT_PORT_HTTPS BOOT_PORT_MUTUALAUTH BOOT_HOST DEFAULT_PASSWORD DS_IDREPO_SERVER \
+           DS_IDREPO_SERVER_LDAP_PORT DS_ADMIN_DN LDAP_BIND_PASSWORD IG_HOSTNAME IG_HTTPS_PORT AM_CONTEXT AM_URL
+    if ! python3 "${SCRIPT_DIR}/idm/configure.py" "$IDM_EXTRACT_DIR"; then
+        error "Could not configure IDM"
+        return 1
     fi
-    
-    # Check if we have external DS repository config to deploy
-    if [[ -f "${SCRIPT_DIR}/idm/repo.ds.json" ]]; then
-        info "External DS repository configuration will be deployed from script directory"
-        info "  Source: ${SCRIPT_DIR}/idm/repo.ds.json"
-        info "  Target: $IDM_CONFIG_DIR/repo.ds.json"
-        info "  IDM will use external DS repository at $DS_IDREPO_SERVER"
-    else
-        warning "No external repository configuration found in ${SCRIPT_DIR}/idm/"
-        warning "IDM will use embedded repository"
-    fi
+    success "IDM configured"
 }
 
 # -----------------------------------------------------------------------------
@@ -336,157 +326,6 @@ function import_ds_certificate() {
         error "Certificate not found in truststore after import"
         return 1
     fi
-}
-
-# -----------------------------------------------------------------------------
-# Update boot properties
-# -----------------------------------------------------------------------------
-function update_boot_properties() {
-    info "Updating boot.properties..."
-    
-    # Backup original
-    cp "$BOOT_FILE" "$BOOT_FILE.backup"
-    
-    # Properties to set
-    declare -A boot_props=(
-        ["openidm.port.http"]="$BOOT_PORT_HTTP"
-        ["openidm.port.https"]="$BOOT_PORT_HTTPS"
-        ["openidm.port.mutualauth"]="$BOOT_PORT_MUTUALAUTH"
-        ["openidm.host"]="$BOOT_HOST"
-    )
-    
-    # Update properties
-    for key in "${!boot_props[@]}"; do
-        local value="${boot_props[$key]}"
-        
-        if grep -q "^${key}=" "$BOOT_FILE"; then
-            # Update existing property
-            sed -i "s|^${key}=.*|${key}=${value}|" "$BOOT_FILE"
-            info "Updated: ${key}=${value}"
-        else
-            # Add new property
-            echo "${key}=${value}" >> "$BOOT_FILE"
-            info "Added: ${key}=${value}"
-        fi
-    done
-    
-    
-    success "boot.properties updated"
-}
-
-# -----------------------------------------------------------------------------
-# Copy configuration files with variable substitution
-# -----------------------------------------------------------------------------
-function copy_idm_config_files() {
-    info "Copying IDM configuration files with variable substitution..."
-    
-    local src_dir="${SCRIPT_DIR}/idm"
-    
-    if [[ ! -d "$src_dir" ]]; then
-        warning "No IDM configuration directory found at: $src_dir"
-        return 0
-    fi
-    
-    # Find all JSON files
-    local config_files=($(find "$src_dir" -name "*.json" -type f 2>/dev/null))
-    
-    if [[ ${#config_files[@]} -eq 0 ]]; then
-        warning "No JSON configuration files found in $src_dir"
-    else
-        info "Found ${#config_files[@]} JSON configuration files to process"
-        
-        # Process each JSON file with variable substitution
-        for file in "${config_files[@]}"; do
-            local filename=$(basename "$file")
-            local dest_file="$IDM_CONFIG_DIR/$filename"
-            
-            info "Processing JSON file: $filename with variable substitution..."
-            
-            # Backup existing file if it exists
-            if [[ -f "$dest_file" ]]; then
-                cp "$dest_file" "$dest_file.backup"
-            fi
-            
-            # Apply variable substitution and copy to destination
-            sed -e "s|{{IG_HOSTNAME}}|${IG_HOSTNAME}|g" \
-                -e "s|{{IG_HTTPS_PORT}}|${IG_HTTPS_PORT}|g" \
-                -e "s|{{AM_CONTEXT}}|${AM_CONTEXT}|g" \
-                -e "s|{{AM_URL}}|${AM_URL}|g" \
-                -e "s|{{REALM_NAME}}|${REALM_NAME}|g" \
-                -e "s|{{DS_IDREPO_SERVER}}|${DS_IDREPO_SERVER}|g" \
-                -e "s|{{DS_IDREPO_SERVER_LDAP_PORT}}|${DS_IDREPO_SERVER_LDAP_PORT}|g" \
-                -e "s|{{DS_ADMIN_DN}}|${DS_ADMIN_DN}|g" \
-                -e "s|{{LDAP_BIND_PASSWORD}}|${LDAP_BIND_PASSWORD}|g" \
-                "$file" > "$dest_file"
-            
-            if [[ $? -eq 0 ]]; then
-                success "Processed and copied: $filename"
-                
-                # Validate JSON syntax
-                if python3 -m json.tool "$dest_file" >/dev/null 2>&1; then
-                    info "  ✓ Valid JSON after substitution"
-                else
-                    warning "  ⚠ Invalid JSON syntax in $filename after substitution"
-                fi
-            else
-                error "Failed to process: $filename"
-                return 1
-            fi
-        done
-    fi
-    
-    # Process boot.properties file if it exists
-    local boot_props_src="$src_dir/resolver/boot.properties"
-    if [[ -f "$boot_props_src" ]]; then
-        local boot_props_dest="$IDM_EXTRACT_DIR/resolver/boot.properties"
-        info "Processing boot.properties with variable substitution..."
-        
-        # Create resolver directory if it doesn't exist
-        mkdir -p "$(dirname "$boot_props_dest")"
-        
-        # Backup existing file if it exists
-        if [[ -f "$boot_props_dest" ]]; then
-            cp "$boot_props_dest" "$boot_props_dest.backup"
-        fi
-        
-        # Apply variable substitution to boot.properties
-        sed -e "s|{{BOOT_PORT_HTTP}}|${BOOT_PORT_HTTP}|g" \
-            -e "s|{{BOOT_PORT_HTTPS}}|${BOOT_PORT_HTTPS}|g" \
-            -e "s|{{BOOT_PORT_MUTUALAUTH}}|${BOOT_PORT_MUTUALAUTH}|g" \
-            -e "s|{{BOOT_HOST}}|${BOOT_HOST}|g" \
-            "$boot_props_src" > "$boot_props_dest"
-        
-        if [[ $? -eq 0 ]]; then
-            success "Processed and copied: boot.properties"
-        else
-            error "Failed to process: boot.properties"
-            return 1
-        fi
-    else
-        info "No boot.properties found in $src_dir/resolver/"
-    fi
-    
-    # Copy system.properties if it exists
-    local system_properties="$src_dir/system.properties"
-    if [[ -f "$system_properties" ]]; then
-        info "Copying system.properties..."
-        
-        # Backup existing system.properties if it exists
-        if [[ -f "$IDM_CONFIG_DIR/system.properties" ]]; then
-            cp "$IDM_CONFIG_DIR/system.properties" "$IDM_CONFIG_DIR/system.properties.backup"
-        fi
-        
-        # Copy system.properties to conf directory
-        if cp "$system_properties" "$IDM_CONFIG_DIR/"; then
-            success "Copied: system.properties"
-        else
-            error "Failed to copy: system.properties"
-        fi
-    else
-        info "No system.properties file found in $src_dir"
-    fi
-    
-    success "Configuration files deployed"
 }
 
 # -----------------------------------------------------------------------------
@@ -637,10 +476,8 @@ function main() {
     extract_idm
     
     # Configure IDM
-    configure_repository
+    configure_idm
     import_ds_certificate
-    update_boot_properties
-    copy_idm_config_files
     
     # Start IDM
     start_idm

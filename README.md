@@ -338,18 +338,16 @@ A running server keeps going after its license expires, but it will not start ag
 ```
 ping_platform_installer/
 ├── platformconfig.env                 # central config: hosts, ports, paths, credentials
-├── noninteractive-install.properties  # AM non-interactive configurator properties
 ├── bin/                               # installer and operations scripts
 ├── ds/                                # DS install (ds8.sh) + hardening helpers
-├── am/                                # AM install, FBC setup, REST config, journeys
-├── idm/                               # IDM install (idm8.sh) + JSON config payloads
+├── am/                                # AM install, REST config, journeys
+├── idm/                               # IDM install (idm8.sh) and its settings (configure.py)
 ├── ig/                                # IG install (ig8.sh), routes/, sample app, logback
 ├── paz/                               # PingAuthorize + Policy Editor installer (paz.sh)
 ├── lb/                                # optional nginx load balancer (lb8.sh)
 ├── ui/                                # Platform UI deployment (platformui.sh)
 ├── images/                            # screenshots for this README
 ├── lib/                               # shared by the scripts; lib/ops has the monitor, logs and troubleshoot tools
-├── misc/                              # one-off helpers: DS mgmt, Java/Tomcat updates, test LDIFs
 └── software/                          # (git-ignored) product zips go here
 ```
 
