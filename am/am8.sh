@@ -327,7 +327,8 @@ function run_amster() {
     # WAR is deployed — AM resolves its config location at webapp init,
     # not at Amster-install time.)
 
-"${AMSTER_DIR}/amster" <<EOF
+# Amster repeats the command, so keep the encryption key and passwords out of the log
+"${AMSTER_DIR}/amster" <<EOF | sed -uE 's/(--(pwdEncKey|[A-Za-z]+Pwd)) +[^ ]+/\1 ****/g'
 install-openam \
   --serverUrl ${AM_URL} \
   --adminPwd ${DEFAULT_PASSWORD} \

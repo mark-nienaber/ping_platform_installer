@@ -18,3 +18,7 @@ bin/migrate-pingds-to-pingadmin.sh
 .codex/
 .codex-staging/
 archive/
+
+# Licenses and keys
+*.lic
+.deployment-id

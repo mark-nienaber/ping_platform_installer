@@ -206,7 +206,7 @@ function set_env_variables() {
     export IDM_UPLOAD_URL="https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/upload"
     export IDM_EXPORT_URL="https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/export"
     export ENDUSER_UI_URL="https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/enduser-ui/"
-    export PLATFORM_ADMIN_URL="https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/platform/"
+    export PLATFORM_ADMIN_URL="https://${PLATFORM_HOSTNAME}:${IG_HTTPS_PORT}/platform-ui/"
     export ENDUSER_CLIENT_ID="${ENDUSER_CLIENT_ID:-end-user-ui}"
     export ADMIN_CLIENT_ID="${ADMIN_CLIENT_ID:-idm-admin-ui}"
     export THEME="${THEME:-default}"
@@ -458,11 +458,11 @@ function show_access_info() {
     info "Access URLs (via IG):"
     echo
     echo "  Platform Admin UI:"
-    echo "    URL: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/platform/"
+    echo "    URL: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/platform-ui/"
     echo "    Purpose: Centralized administration console"
     echo
     echo "  End-user UI:"
-    echo "    URL: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/enduser/"
+    echo "    URL: https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/enduser-ui/"
     echo "    Purpose: Self-service portal for end users"
     echo
     echo "  Login UI:"

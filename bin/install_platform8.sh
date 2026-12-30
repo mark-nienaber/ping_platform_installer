@@ -13,8 +13,8 @@ set -euo pipefail
 #
 #   Options:
 #     --force       Wipe the current platform and reinstall it
-#     --lb=yes|no   With or without the nginx load balancer
-#     --with-paz    Include PingAuthorize (--no-paz skips the question)
+#     --lb=no       Leave out the nginx load balancer (--lb=yes adds it)
+#     --with-paz    Include PingAuthorize
 #     --help        Show this help
 #
 #   Stages, recorded in .install-state as they finish:
@@ -22,6 +22,9 @@ set -euo pipefail
 #     2 Configuration  (AM over REST, PingAuthorize, UIs)
 #     3 Sample content (journeys, test users)
 ################################################################################
+
+# INSTALL_LB as the caller set it, before the configuration fills it in
+_LB_ENV="${INSTALL_LB:-}"
 
 # Load central configuration
 source ./platformconfig.env
@@ -47,12 +50,9 @@ INSTALL_STATE_FILE="${SCRIPT_DIR}/.install-state"
 
 _FORCE=false
 
-# PingAuthorize is an optional component. Decision is made at the start of
-# the install: explicit flag (--with-paz/--no-paz) or env (INSTALL_PAZ=true|
-# false) win; otherwise the user is prompted when running interactively;
-# otherwise it defaults to NOT installed. "" = undecided until decide_paz().
+# PingAuthorize is only installed when asked for: --with-paz or INSTALL_PAZ=true
 _INSTALL_PAZ="${INSTALL_PAZ:-}"
-# Load balancer: "" = keep whatever this host has now
+# Load balancer: "" = on for a new install, otherwise keep what this host has
 _LB_CHOICE=""
 _LB_APPLIED=false
 
@@ -91,16 +91,15 @@ function platform_installed() {
 
 function _usage() {
     echo ""
-    echo "Usage: $0 [--force] [--lb=yes|no] [--with-paz|--no-paz]"
+    echo "Usage: $0 [--force] [--lb=yes|no] [--with-paz]"
     echo ""
     echo "  With no options, installs the whole platform. If an earlier run failed,"
     echo "  it carries on from the last finished stage."
     echo ""
     echo "  --force       Wipe the current platform and reinstall it"
-    echo "  --lb=yes      Put an nginx load balancer in front of PingGateway"
-    echo "  --lb=no       Clients reach PingGateway directly (new-install default)"
-    echo "  --with-paz    Include PingAuthorize"
-    echo "  --no-paz      Leave PingAuthorize out without asking"
+    echo "  --lb=no       Leave out the nginx load balancer, so clients reach"
+    echo "                PingGateway directly. New installs include it (--lb=yes)"
+    echo "  --with-paz    Include PingAuthorize, which is left out by default"
     echo "  --help        Show this help"
     echo ""
     echo "  On an installed platform, --lb and --with-paz change only that part."
@@ -113,7 +112,7 @@ function parse_args() {
             --all)      ;;  # the default; still accepted for existing scripts
             --force)    _FORCE=true ;;
             --with-paz) _INSTALL_PAZ=true ;;
-            --no-paz)   _INSTALL_PAZ=false ;;
+            --no-paz)   _INSTALL_PAZ=false ;;  # the default; still accepted
             --lb=yes)   _LB_CHOICE=true ;;
             --lb=no)    _LB_CHOICE=false ;;
             --help|-h)
@@ -131,6 +130,11 @@ function parse_args() {
 }
 
 function decide_lb() {
+    # INSTALL_LB is still what platformconfig.env worked out from this host, so
+    # only a new install (or --force) turns the load balancer on by default
+    if [[ -z "$_LB_CHOICE" && -z "$_LB_ENV" ]] && ! phase_is_done "PHASE1"; then
+        _LB_CHOICE=true
+    fi
     if [[ -n "$_LB_CHOICE" ]]; then
         # Exported so the component scripts resolve the same PingGateway port
         export INSTALL_LB="$_LB_CHOICE"
@@ -148,33 +152,7 @@ function configure_lb() {
 }
 
 function decide_paz() {
-    # Resolve the PingAuthorize install decision once, at the start.
-    # Precedence: explicit flag/env (_INSTALL_PAZ already true/false) >
-    # interactive prompt (stdin is a TTY) > non-interactive default (false).
-    if [[ "$_INSTALL_PAZ" == "true" || "$_INSTALL_PAZ" == "false" ]]; then
-        info "PingAuthorize: ${_INSTALL_PAZ} (from flag/env)"
-        return 0
-    fi
-
-    if [[ -t 0 ]]; then
-        echo ""
-        echo "──────────────────────────────────────────────────────────────"
-        echo "  PingAuthorize is an OPTIONAL component of this platform."
-        echo "  It adds fine-grained authorization (PAZ server + policy"
-        echo "  editor). DS, AM, IDM, IG and the UIs are installed either way."
-        echo "──────────────────────────────────────────────────────────────"
-        local reply=""
-        read -r -p "  Install PingAuthorize? [y/N]: " reply
-        case "${reply}" in
-            [Yy]|[Yy][Ee][Ss]) _INSTALL_PAZ=true ;;
-            *)                  _INSTALL_PAZ=false ;;
-        esac
-        echo ""
-    else
-        # Non-interactive (e.g. nohup/CI) and no flag given → safe default
-        _INSTALL_PAZ=false
-        info "PingAuthorize: false (non-interactive default; use --with-paz to include)"
-    fi
+    _INSTALL_PAZ="${_INSTALL_PAZ:-false}"
 }
 
 function cleanup_on_failure() {
@@ -457,7 +435,6 @@ function validate_config() {
     local required_vars=(
         "BASE_INSTALL_DIR"
         "DEFAULT_PASSWORD"
-        "DS_DEPLOYMENT_ID"
         "AM_HOSTNAME"
         "IDM_HOSTNAME"
         "IG_HOSTNAME"
@@ -952,8 +929,9 @@ function configure_paz() {
         save_state "PAZ_INSTALLED"
         success "PingAuthorize configuration completed"
     else
-        warning "PingAuthorize configuration failed - continuing with remaining steps"
-        info "PAZ can be installed later by running: bash ${PAZ_SCRIPT}"
+        warning "PingAuthorize was not installed"
+        info "Fix the cause shown above, then run: ${PAZ_SCRIPT}"
+        return 1
     fi
 }
 
@@ -1028,12 +1006,12 @@ function show_final_status() {
     # Access URLs
     local urls=(
         "AM Console" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/am/console"
-        "End User UI" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/enduser/"
-        "Platform Admin" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/platform/"
+        "End User UI" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/enduser-ui/"
+        "Platform Admin" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT/platform-ui/"
         "PingGateway" "https://$PLATFORM_HOSTNAME:$IG_HTTPS_PORT"
     )
     if [[ -d "${PAZ_DIR:-}" ]]; then
-        urls+=("PAZ Console" "https://$PAZ_HOSTNAME:$PAZ_HTTPS_PORT/console/login")
+        urls+=("PAZ Console" "https://$PAZ_HOSTNAME:$PAZ_HTTPS_PORT/console/")
         urls+=("Policy Editor" "https://$PAP_HOSTNAME:$PAP_PORT")
     fi
     summary_urls "${urls[@]}"
@@ -1118,7 +1096,7 @@ function run_phase2() {
 
     step_begin "Deploy PingAuthorize (optional)"
     if [[ "${_INSTALL_PAZ}" == "true" ]]; then
-        configure_paz
+        configure_paz || warning "Continuing without PingAuthorize"
     else
         info "PingAuthorize not selected — skipping (re-run with --with-paz to add it)"
     fi
@@ -1196,8 +1174,12 @@ if platform_installed; then
     if [[ -n "$_LB_CHOICE" ]]; then
         configure_lb
     fi
-    if [[ "$_INSTALL_PAZ" == "true" && ! -d "$PAZ_DIR" ]]; then
-        configure_paz
+    if [[ "$_INSTALL_PAZ" == "true" ]]; then
+        if [[ -d "$PAZ_DIR" && ! -e "${PAZ_DIR}/.incomplete" ]]; then
+            info "PingAuthorize is already installed. To wipe and reinstall only it, run: ${PAZ_SCRIPT}"
+        else
+            configure_paz || exit 1
+        fi
     fi
     if [[ -z "$_LB_CHOICE" ]]; then
         info "The platform is already installed. Use --force to wipe and reinstall it."

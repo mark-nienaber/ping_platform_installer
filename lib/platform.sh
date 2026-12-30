@@ -169,7 +169,7 @@ function check_all() {
     for name in "${COMPONENTS[@]}"; do
         component_check "$name" > "$dir/$name" & pids+=($!)
     done
-    for name in admin-ui:platform enduser-ui:enduser; do
+    for name in admin-ui:platform-ui enduser-ui:enduser-ui; do
         { read -r code ms <<< "$(http_probe "${PUBLIC_URL}/${name#*:}/")"
           if [[ "$code" =~ ^(200|302)$ ]]; then echo "up|${PUBLIC_URL}/${name#*:}/"
           else echo "down|${PUBLIC_URL}/${name#*:}/ gives HTTP ${code}"; fi

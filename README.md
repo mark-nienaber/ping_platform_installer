@@ -20,7 +20,7 @@ Scripts that install the self-managed Ping Identity Platform on one Linux machin
 - [Install options](#install-options)
 - [Operations scripts](#operations-scripts)
 - [URLs and credentials](#urls-and-credentials)
-- [Load balancer (optional)](#load-balancer-optional)
+- [Load balancer](#load-balancer)
 - [PingAuthorize (optional)](#pingauthorize-optional)
 - [Ports and hostnames](#ports-and-hostnames)
 - [Repository layout](#repository-layout)
@@ -34,7 +34,7 @@ Scripts that install the self-managed Ping Identity Platform on one Linux machin
 | PingIDM | Identity management, with DS as its repository | `/ping/openidm` |
 | PingGateway | Entry point: TLS termination, routing, platform UI hosting | `/ping/identity-gateway` |
 | Platform UI | Login, admin and end-user single-page apps | Tomcat webapps |
-| nginx (optional) | Load balancer in front of PingGateway | `/etc/nginx` |
+| nginx | Load balancer in front of PingGateway, on by default | `/etc/nginx` |
 | PingAuthorize and Policy Editor (optional) | Fine-grained authorization (PDP) and a GUI for writing policies | `/ping/pingauthorize`, `/ping/pingauthorize-pap` |
 
 Use the latest release of each Ping product. The scripts install whichever version is in `software/`, and the newest one if there are several.
@@ -45,14 +45,14 @@ All settings live in `platformconfig.env`: hostnames, ports, paths, versions and
 
 ```mermaid
 graph TB
-    B["Browser"] -->|"HTTPS :9443"| LB["Load balancer (optional)<br/>nginx, platform.example.com:9443"]
+    B["Browser"] -->|"HTTPS :9443"| LB["Load balancer<br/>nginx, platform.example.com:9443"]
     LB -->|"HTTPS :9446"| IG["PingGateway"]
-    B -.->|"HTTPS :9443, without the load balancer"| IG
+    B -.->|"HTTPS :9443, only with --lb=no"| IG
 
     subgraph "Routed by PingGateway"
         IG -->|"/am"| AM["PingAM<br/>Tomcat :8081"]
         IG -->|"/openidm"| IDM["PingIDM<br/>:8080"]
-        IG -->|"/platform /enduser /login"| UI["Platform UI"]
+        IG -->|"/platform-ui /enduser-ui"| UI["Platform UI<br/>same Tomcat as AM"]
     end
 
     subgraph "PingDS"
@@ -65,20 +65,26 @@ graph TB
     AM --> CTS
     AM --> REPO
     IDM --> REPO
+    IDM -->|"checks access tokens"| AM
+    AM -->|"self-service journeys"| IDM
 
-    subgraph "Authorization (optional)"
+    subgraph "Authorization (only with --with-paz)"
         PAZ["PingAuthorize PDP<br/>HTTPS :7443"]
         PAP["Policy Editor<br/>HTTPS :8445"]
-        PAP -.->|"policies"| PAZ
+        PAZ -.->|"asks for each decision"| PAP
     end
 
     IG -.->|"Sideband API"| PAZ
 ```
 
-Every request enters on port 9443. With the load balancer, nginx takes that port and passes traffic to PingGateway on 9446. Without it, PingGateway listens on 9443 itself. The public address is the same in both cases.
+Every request enters on port 9443. nginx takes that port and passes traffic to PingGateway on 9446. With `--lb=no` there is no nginx and PingGateway listens on 9443 itself. The public address is the same in both cases.
+
+AM and IDM share the users in `idrepo`: IDM creates and changes them, and AM signs them in. IDM accepts the access tokens that AM issues, and checks each one with AM.
+
+PingAuthorize is separate from the rest. PingGateway only asks it for a decision on routes that use it, such as the examples in `ig/Samples/`.
 
 `platform8-control.sh` starts the services in this order, and stops them in reverse:
-`DS → Tomcat/AM → IDM → PAZ/PAP (optional) → PingGateway → load balancer (optional)`
+`DS → Tomcat/AM → IDM → PAZ/PAP (optional) → PingGateway → load balancer`
 
 ## Prerequisites
 
@@ -112,8 +118,10 @@ software/
 └── paz/                              # only for PingAuthorize
     ├── PingAuthorize-<version>.zip
     ├── PingAuthorize-PAP-<version>.zip
-    └── PingAuthorize.lic
+    └── <any name>.lic
 ```
+
+If there are several PingAuthorize licenses, the installer uses the one that is valid longest. It stops before changing anything if that one has expired.
 
 ## Quick start
 
@@ -126,7 +134,7 @@ cd ping_platform_installer
 
 ./bin/platform8-setup.sh        # prepare the machine
 ./bin/validate-platform8.sh     # check that nothing is missing
-./bin/install_platform8.sh      # install; asks whether to include PingAuthorize
+./bin/install_platform8.sh      # install
 ```
 
 ![Output of validate-platform8.sh](images/validate.png)
@@ -149,16 +157,16 @@ Then open `https://platform.example.com:9443`. The browser warns about the certi
 
 ## Install options
 
-With no options, the installer sets up the whole platform.
+With no options, the installer sets up the whole platform with the load balancer and without PingAuthorize.
 
 ```bash
 ./bin/install_platform8.sh              # install everything
 ./bin/install_platform8.sh --force      # wipe the current platform and reinstall
-./bin/install_platform8.sh --lb=yes     # with the nginx load balancer (--lb=no removes it)
-./bin/install_platform8.sh --with-paz   # with PingAuthorize (--no-paz skips the question)
+./bin/install_platform8.sh --lb=no      # without the nginx load balancer (--lb=yes adds it)
+./bin/install_platform8.sh --with-paz   # with PingAuthorize
 ```
 
-You can combine them, for example `--force --lb=yes --no-paz`. On an installed platform, `--lb` and `--with-paz` change only that part and leave the rest alone. Running it with no options changes nothing and prints the status.
+You can combine them, for example `--force --lb=no --with-paz`. On an installed platform, `--lb` and `--with-paz` change only that part and leave the rest alone. Running it with no options changes nothing and prints the status.
 
 `--force` deletes all AM, DS and IDM data, including users.
 
@@ -168,7 +176,7 @@ The installer works through three stages and records each one in `.install-state
 
 | Stage | Name | What happens |
 |-------|------|--------------|
-| 1 | Infrastructure | Stops stale services, removes the previous AM, installs the three DS instances, bootstraps AM with Amster, then installs IDM, IG and the optional load balancer |
+| 1 | Infrastructure | Stops stale services, removes the previous AM, installs the three DS instances, bootstraps AM with Amster, then installs IDM, IG and the load balancer |
 | 2 | Configuration | Sets up the AM realm, identity store and OAuth2 clients over REST, configures IDM and the IG routes, deploys PAZ (if chosen) and the Platform UI, then checks the endpoints |
 | 3 | Sample content | Creates AM journeys over REST, sample IG routes and test users |
 
@@ -245,10 +253,10 @@ Everything goes through `https://platform.example.com:9443`. Its front page link
 
 | Service | URL |
 |---------|-----|
-| Platform admin UI | `https://platform.example.com:9443/platform/` |
-| End-user UI | `https://platform.example.com:9443/enduser/` |
+| Platform admin UI | `https://platform.example.com:9443/platform-ui/` |
+| End-user UI | `https://platform.example.com:9443/enduser-ui/` |
 | AM console | `https://platform.example.com:9443/am/console` |
-| PAZ console (optional) | `https://paz.example.com:7443/console/login` |
+| PAZ console (optional) | `https://paz.example.com:7443/console/` |
 | Policy Editor (optional) | `https://pap.example.com:8445` |
 
 The default lab accounts are set in `platformconfig.env`:
@@ -258,17 +266,30 @@ The default lab accounts are set in `platformconfig.env`:
 | Platform, AM and IDM admin | `amadmin` | AM console, Platform UI, IDM |
 | DS directory manager | `cn=Directory Manager` | All DS instances and PAZ |
 | Policy Editor admin | `admin` | PAP UI |
+| Test users | `testuser1` to `testuser5` | End-user UI |
 
-## Load balancer (optional)
+The passwords are in the same file; the test users' password is in the comment above `TEST_USER_COUNT`.
 
-`--lb=yes` puts nginx in front of PingGateway. The public URL stays the same, so AM, IDM and the UIs need no change.
+Keep `DEFAULT_PASSWORD` as it is for now. The gateway agent's secret is fixed in `ig/env.sh`, so changing the password alone breaks the gateway routes that use that agent.
+
+IDM does not accept calls from browser pages on other websites. If your own app calls IDM from the browser, add its address to `allowedOrigins` in `/ping/openidm/conf/servletfilter-cors.json`.
+
+### Deployment ID
+
+Each install generates its own DS deployment ID and keeps it in `/ping/.deployment-id`, readable only by the install user. Together with the DS password it can recreate the platform's certificate authority, so do not share or commit it. `platform8-control.sh backup` includes it.
+
+A platform installed before this change keeps its old ID until you reinstall it with `--force`.
+
+## Load balancer
+
+New installs put nginx in front of PingGateway. Use `--lb=no` to leave it out. The public URL stays the same, so AM, IDM and the UIs need no change.
 
 | Mode | Path |
 |------|------|
-| `--lb=no` (default for a new install) | client → PingGateway `:9443` → AM / IDM / UI |
-| `--lb=yes` | client → nginx `:9443` → PingGateway `:9446` → AM / IDM / UI |
+| `--lb=no` | client → PingGateway `:9443` → AM / IDM / UI |
+| `--lb=yes` (default for a new install) | client → nginx `:9443` → PingGateway `:9446` → AM / IDM / UI |
 
-Switching restarts PingGateway, so expect a few seconds of downtime. If you leave `--lb` out, a re-run keeps the current mode.
+Switching restarts PingGateway, so expect a few seconds of downtime. On an installed platform, running without `--lb` keeps the current mode. `--force` without `--lb` turns it on.
 
 While the load balancer is on, ports `9446`, `7080`, `8080`, `8081`, `8443`, `8553` and `7444` accept local connections only, so clients cannot bypass nginx. The rules are in nftables, loaded by `ping-lb-ports.service`. DS ports are not affected.
 
@@ -278,11 +299,13 @@ To check it, run `lb/lb8.sh status` or `lb/lb8.sh validate`. The front page also
 
 ## PingAuthorize (optional)
 
-You choose PingAuthorize when the install starts, with `--with-paz`, `--no-paz`, `INSTALL_PAZ` or the prompt. If you choose it, `paz/paz.sh`:
+PingAuthorize is left out unless you install with `--with-paz`. That runs `paz/paz.sh`, which:
 
 - installs the PDP server (`/ping/pingauthorize`, HTTPS `:7443`) and the Policy Editor (`/ping/pingauthorize-pap`, HTTPS `:8445`)
 - sets up the Sideband API, with a shared secret and the `PDG-TOKEN` header, so IG can ask PAZ for authorization decisions
-- applies the license from `software/paz/PingAuthorize.lic`
+- applies the license from `software/paz/`
+
+To add PingAuthorize later, or to wipe and reinstall only that part, run `./paz/paz.sh`. The Policy Editor starts empty, and PingAuthorize answers with an error until it has policies. Sign in to the Policy Editor and import a snapshot as a branch named `Default Policies`. You can start with `/ping/pingauthorize-pap/resource/policies/defaultPolicies.SNAPSHOT`.
 
 ### Renewing the license
 
@@ -339,12 +362,12 @@ A running server keeps going after its license expires, but it will not start ag
 ping_platform_installer/
 ├── platformconfig.env                 # central config: hosts, ports, paths, credentials
 ├── bin/                               # installer and operations scripts
-├── ds/                                # DS install (ds8.sh) + hardening helpers
+├── ds/                                # DS install (ds8.sh) and disk space thresholds
 ├── am/                                # AM install, REST config, journeys
 ├── idm/                               # IDM install (idm8.sh) and its settings (configure.py)
-├── ig/                                # IG install (ig8.sh), routes/, sample app, logback
+├── ig/                                # IG install (ig8.sh), routes/, and example routes in Samples/
 ├── paz/                               # PingAuthorize + Policy Editor installer (paz.sh)
-├── lb/                                # optional nginx load balancer (lb8.sh)
+├── lb/                                # nginx load balancer (lb8.sh)
 ├── ui/                                # Platform UI deployment (platformui.sh)
 ├── images/                            # screenshots for this README
 ├── lib/                               # shared by the scripts; lib/ops has the monitor, logs and troubleshoot tools

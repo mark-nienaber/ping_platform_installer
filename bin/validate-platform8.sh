@@ -69,14 +69,17 @@ function check_software() {
     if [[ "$paz" == true ]]; then
         check_archive "PingAuthorize" "$PAZ_SOFTWARE_DIR" 'PingAuthorize-[0-9]*.zip'
         check_archive "Policy Editor" "$PAZ_SOFTWARE_DIR" 'PingAuthorize-PAP-*.zip'
-        if [[ -s "$PAZ_LICENSE_FILE" ]]; then pass "PingAuthorize license" "${PAZ_LICENSE_FILE##*/}"
-        else fail "PingAuthorize license" "no ${PAZ_LICENSE_FILE#"$PWD"/}"; fi
+        local expiry
+        expiry=$(paz_license_expiry "$PAZ_LICENSE_FILE")
+        if [[ ! -s "$PAZ_LICENSE_FILE" ]]; then fail "PingAuthorize license" "no .lic file in ${PAZ_SOFTWARE_DIR#"$PWD"/}/"
+        elif [[ -n "$expiry" && ! "$expiry" > "$(date +%F)" ]]; then fail "PingAuthorize license" "${PAZ_LICENSE_FILE##*/} expired on ${expiry}"
+        else pass "PingAuthorize license" "${PAZ_LICENSE_FILE##*/}, valid until ${expiry:-unknown}"; fi
     fi
 }
 
 function check_config() {
     local name var bad=() file
-    for var in BASE_INSTALL_DIR INSTALL_USER DEFAULT_PASSWORD DS_ADMIN_PASSWORD DS_DEPLOYMENT_ID; do
+    for var in BASE_INSTALL_DIR INSTALL_USER DEFAULT_PASSWORD DS_ADMIN_PASSWORD; do
         if [[ -z "${!var:-}" ]]; then bad+=("$var"); fi
     done
     if [[ ${#bad[@]} -eq 0 ]]; then pass "platformconfig.env" "required settings are set"

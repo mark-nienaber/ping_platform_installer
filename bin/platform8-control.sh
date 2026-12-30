@@ -140,7 +140,7 @@ function do_backup() {
     done
 
     # DS keys and settings are needed to read its data back
-    for f in platformconfig.env "$DS_DIR"/*/opendj/config "$AM_DIR" "$AM_FBC" "$AM_CFG_DIR" "$IDM_CONFIG_DIR" \
+    for f in platformconfig.env "$DS_DEPLOYMENT_ID_FILE" "$DS_DIR"/*/opendj/config "$AM_DIR" "$AM_FBC" "$AM_CFG_DIR" "$IDM_CONFIG_DIR" \
              "$IDM_EXTRACT_DIR"/{resolver,security,script} "$IG_CFG_DIR" "$IG_KEY_DIR" "$PAZ_DIR/config" "$PAP_DIR/config"; do
         if [[ -e "$f" ]]; then files+=("$f"); fi
     done

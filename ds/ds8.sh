@@ -638,6 +638,26 @@ pre_install_checks
 # Prepare AM truststore
 prepare_am_truststore
 
+# Give this install its own deployment ID, unless the caller exported one
+function create_deployment_id() {
+    local tmp
+    if [[ -z "$DS_DEPLOYMENT_ID" || "$DS_DEPLOYMENT_ID" == "$(cat "$DS_DEPLOYMENT_ID_FILE" 2>/dev/null)" ]]; then
+        info "Generating a new DS deployment ID..."
+        tmp=$(mktemp -d)
+        unzip -q "$DS_ZIP_FILE" -d "$tmp"
+        DS_DEPLOYMENT_ID=$("$tmp/opendj/bin/dskeymgr" create-deployment-id --deploymentIdPassword "$DS_ADMIN_PASSWORD" | tail -n 1)
+        rm -rf "$tmp"
+    fi
+    if [[ ! "$DS_DEPLOYMENT_ID" =~ ^[A-Za-z0-9_-]{40,}$ ]]; then
+        error "Could not create a DS deployment ID"
+        return 1
+    fi
+    rm -f "$DS_DEPLOYMENT_ID_FILE"
+    ( umask 077; printf '%s\n' "$DS_DEPLOYMENT_ID" > "$DS_DEPLOYMENT_ID_FILE" )
+    success "Deployment ID saved in ${DS_DEPLOYMENT_ID_FILE}"
+}
+create_deployment_id
+
 # Wait for the background installs in _pids; stop the run if any failed.
 function wait_for_instances() {
     local label=$1 pid failed=0

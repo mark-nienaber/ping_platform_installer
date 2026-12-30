@@ -305,7 +305,7 @@ function prepare_keys() {
     info "Generating TLS key pair..."
     if ! "$DSKEYMGR" create-tls-key-pair \
         --deploymentId "$DS_DEPLOYMENT_ID" \
-        --deploymentIdPassword "$DEFAULT_PASSWORD" \
+        --deploymentIdPassword "$DS_ADMIN_PASSWORD" \
         --keyStoreFile "$IG_KEYSTORE_FILE" \
         --keyStorePassword:file "$IG_KEYSTORE_PIN_FILE" \
         --hostname "$IG_HOSTNAME" \
@@ -335,7 +335,7 @@ function prepare_keys() {
     info "Exporting CA certificate..."
     if ! "$DSKEYMGR" export-ca-cert \
         --deploymentId "$DS_DEPLOYMENT_ID" \
-        --deploymentIdPassword "$DEFAULT_PASSWORD" \
+        --deploymentIdPassword "$DS_ADMIN_PASSWORD" \
         --outputFile "$IG_CA_CERT_FILE"; then
         error "Failed to export CA certificate"
         return 1
@@ -774,7 +774,7 @@ function verify_ig_health() {
         # Platform UI route
         if [[ -f "$IG_ROUTES/20-platform.json" ]]; then
             local platform_status=$(curl -s -o /dev/null -w "%{http_code}" \
-                                   "https://$IG_HOSTNAME:$IG_LISTEN_PORT/platform/" 2>/dev/null || echo "000")
+                                   "https://$IG_HOSTNAME:$IG_LISTEN_PORT/platform-ui/" 2>/dev/null || echo "000")
             if [[ "$platform_status" =~ ^(200|302)$ ]]; then
                 success "Platform UI route: Active"
             else

@@ -11,6 +11,9 @@ set -euo pipefail
 # Load central configuration
 # -----------------------------------------------------------------------------
 
+# Work from the project directory, wherever this was started from
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
 # Load environment variables
 source ./platformconfig.env
 
@@ -24,7 +27,7 @@ SIDEBAND_SHARED_SECRET="${PAZ_SIDEBAND_SECRET}"
 SIDEBAND_HEADER_NAME="${PAZ_SIDEBAND_HEADER_NAME:-CLIENT-TOKEN}"
 
 # Load shared logging library
-_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+_LIB_DIR="${PWD}/lib"
 if [[ -f "${_LIB_DIR}/logging.sh" ]]; then
     source "${_LIB_DIR}/logging.sh"
 else
@@ -60,10 +63,16 @@ function detect_software_files() {
 
     # Check license file
     if [[ ! -f "$LICENSE_FILE" ]]; then
-        error "License file not found: $LICENSE_FILE"
+        error "No license (.lic) found in ${SOFTWARE_DIR}"
         return 1
     fi
-    info "Found license file: $(basename "$LICENSE_FILE")"
+    local expiry
+    expiry=$(paz_license_expiry "$LICENSE_FILE")
+    if [[ -n "$expiry" && ! "$expiry" > "$(date +%F)" ]]; then
+        error "The license ${LICENSE_FILE} expired on ${expiry}. Put a new one in ${SOFTWARE_DIR}"
+        return 1
+    fi
+    info "Found license file: $(basename "$LICENSE_FILE") (valid until ${expiry:-unknown})"
 
     success "All software files detected"
 }
@@ -188,8 +197,10 @@ function clean_installation() {
 function install_pingauthorize_server() {
     info "Installing PingAuthorize Server..."
 
-    # Create installation directory
+    # Create installation directory. The marker stays if this install fails, so
+    # that the next bin/install_platform8.sh --with-paz tries again.
     mkdir -p "$PAZ_DIR"
+    touch "${PAZ_DIR}/.incomplete"
 
     # Extract software
     info "Extracting PingAuthorize Server..."
@@ -446,7 +457,6 @@ function export_paz_cert_to_ig_truststore() {
     fi
 
     rm -f "$paz_cert_file"
-    info "NOTE: Restart IG after this step for the certificate to take effect"
 }
 
 
@@ -591,7 +601,7 @@ function show_summary() {
     banner "PingAuthorize Installation Complete"
     echo
     info "PingAuthorize Server (PAS):"
-    echo "  Console:    https://${PAZ_HOSTNAME}:${PAZ_HTTPS_PORT}/console/login"
+    echo "  Console:    https://${PAZ_HOSTNAME}:${PAZ_HTTPS_PORT}/console/"
     echo "  LDAP:       ldap://${PAZ_HOSTNAME}:${PAZ_LDAP_PORT}"
     echo "  LDAPS:      ldaps://${PAZ_HOSTNAME}:${PAZ_LDAPS_PORT}"
     echo "  Directory:  ${PAZ_DIR}"
@@ -657,6 +667,14 @@ function main() {
 
     # Configure the Sideband API for native PingGateway integration
     configure_sideband_api
+
+    rm -f "${PAZ_DIR}/.incomplete"
+
+    # PingGateway reads trusted certificates only when it starts
+    cd "$SCRIPT_DIR"
+    if [[ -d "$IG_DIR" ]]; then
+        bash bin/platform8-control.sh restart gateway || warning "Restart PingGateway so that it trusts PingAuthorize"
+    fi
 
     # Show summary
     show_summary
